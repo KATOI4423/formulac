@@ -496,9 +496,11 @@ The benchmarks are located in `benches/benches.rs` and cover:
 - Differentiate expressions
 - Invalid expressions (error cases)
 - Practical expressions (polynomials, wave functions, exponential decay)
-- Comparison of direct calls vs. parsed calls for standard functions (sin, cos, pow, etc.)
+- Evaluation of standard mathematical functions through compiled expressions (sin, cos, pow, etc.)
 
-Multi-threaded evaluation (1 / 4 / 8 threads, `f64` and a multi-precision type) is measured in `benches/threads.rs`; run it with `cargo bench --bench threads`.
+Multi-threaded evaluation (1 / 4 / 8 threads, using `Complex<f64>`) is measured in `benches/threads.rs`; run it with `cargo bench --bench threads`.
+
+All benchmarks use `num_complex::Complex<f64>` and measure the performance of expression parsing, compilation, and evaluation. Numerical precision and performance comparisons between different numeric implementations are outside the scope of these benchmarks.
 
 ### Run Benchmarks
 

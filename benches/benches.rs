@@ -24,7 +24,7 @@ use criterion::{
 };
 use formulac::builder::Builder;
 use formulac::UserFn;
-use num_complex::{Complex, ComplexFloat};
+use num_complex::Complex;
 
 use std::hint::black_box;
 
@@ -196,7 +196,7 @@ const DIFF_PRODUCT_CASES: &[(&str, &str)] = &[
 fn compile_cases(c: &mut Criterion, group: &str, cases: &[(&str, &str)], consts: &[(&str, C)]) {
     let mut g = c.benchmark_group(group);
     for (name, formula) in cases {
-        let builder = Builder::<f64, 1>::new(formula, ["x"]).with_constants(consts.iter().cloned());
+        let builder = Builder::<Complex<f64>, 1>::new(formula, ["x"]).with_constants(consts.iter().cloned());
         g.bench_function(*name, |b| b.iter(|| black_box(builder.compile())));
     }
     g.finish();
@@ -207,7 +207,7 @@ fn eval_cases(c: &mut Criterion, group: &str, cases: &[(&str, &str)], consts: &[
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group(group);
     for (name, formula) in cases {
-        let expr = Builder::<f64, 1>::new(formula, ["x"])
+        let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
             .with_constants(consts.iter().cloned())
             .compile()
             .unwrap();
@@ -221,7 +221,7 @@ fn eval_cases_scratch(c: &mut Criterion, group: &str, cases: &[(&str, &str)], co
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group(group);
     for (name, formula) in cases {
-        let expr = Builder::<f64, 1>::new(formula, ["x"])
+        let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
             .with_constants(consts.iter().cloned())
             .compile()
             .unwrap();
@@ -249,7 +249,7 @@ fn compile_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl F
         g.sample_size(10);
     }
     for &n in sizes {
-        let builder = Builder::<f64, 1>::new(&make(n), ["x"]);
+        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]);
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
             b.iter(|| black_box(builder.compile()))
         });
@@ -262,7 +262,7 @@ fn eval_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl Fn(u
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group(group);
     for &n in sizes {
-        let expr = Builder::<f64, 1>::new(&make(n), ["x"]).compile().unwrap();
+        let expr = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).compile().unwrap();
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
             b.iter(|| expr.eval(black_box(&[x])))
         });
@@ -299,28 +299,28 @@ fn bench_compile_many_names(c: &mut Criterion) {
     let const_names: Vec<String> = (0..100).map(|i| format!("c{i}")).collect();
     let consts: Vec<(String, C)> = const_names.iter().map(|n| (n.clone(), Complex::new(1.0, 0.0))).collect();
     let formula = const_names.join(" + ");
-    let builder = Builder::<f64, 0>::new(&formula, []).with_constants(consts.clone());
+    let builder = Builder::<Complex<f64>, 0>::new(&formula, []).with_constants(consts.clone());
     c.bench_function("compile/constants_many/100", |b| b.iter(|| black_box(builder.compile())));
 
     // 100 arguments (linear lookup in Token::try_from, P1)
     let names: [String; 100] = std::array::from_fn(|i| format!("x{i}"));
     let refs: [&str; 100] = std::array::from_fn(|i| names[i].as_str());
-    let builder = Builder::<f64, 100>::new(&sum_of_args(100), refs);
+    let builder = Builder::<Complex<f64>, 100>::new(&sum_of_args(100), refs);
     c.bench_function("compile/args_many/100", |b| b.iter(|| black_box(builder.compile())));
 
     // Builder construction alone (this is what the old "compile with paren" benches measured)
     let formula = "(a+b)*(c-d)/(e+f)";
     let small: Vec<(&str, C)> = ["a", "b", "c", "d", "e", "f"].iter().map(|k| (*k, Complex::new(1.0, 0.0))).collect();
     c.bench_function("builder/new_with_constants/6", |b| {
-        b.iter(|| black_box(Builder::<f64, 0>::new(formula, []).with_constants(small.clone())))
+        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(small.clone())))
     });
     c.bench_function("builder/new_with_constants/100", |b| {
-        b.iter(|| black_box(Builder::<f64, 0>::new(&formula, []).with_constants(consts.clone())))
+        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(&formula, []).with_constants(consts.clone())))
     });
 }
 
 fn bench_compile_derivative_apis(c: &mut Criterion) {
-    let builder = Builder::<f64, 2>::new("sin(x)*y + exp(x*y)", ["x", "y"]);
+    let builder = Builder::<Complex<f64>, 2>::new("sin(x)*y + exp(x*y)", ["x", "y"]);
     let mut g = c.benchmark_group("compile/derivative_api");
     g.bench_function("compile_only", |b| b.iter(|| black_box(builder.compile())));
     g.bench_function("compile_with_derivative", |b| {
@@ -337,7 +337,7 @@ fn bench_compile_polynomial(c: &mut Criterion) {
     let consts = poly_consts(10);
     let mut g = c.benchmark_group("compile/polynomial");
     for (name, formula) in polynomial_cases() {
-        let builder = Builder::<f64, 1>::new(&formula, ["x"])
+        let builder = Builder::<Complex<f64>, 1>::new(&formula, ["x"])
             .with_constants(consts.iter().cloned());
         g.bench_function(name, |b| b.iter(|| black_box(builder.compile())));
     }
@@ -354,7 +354,7 @@ fn bench_compile_invalid(c: &mut Criterion) {
 
 fn bench_eval_basic(c: &mut Criterion) {
     // Fixed overhead of the closure (stack allocation etc.): a single constant.
-    let constant = Builder::<f64, 0>::new("42", []).compile().unwrap();
+    let constant = Builder::<Complex<f64>, 0>::new("42", []).compile().unwrap();
     let mut scratch = constant.new_scratch();
     c.bench_function("eval/constant", |b| b.iter(|| constant.eval(black_box(&[]))));
     c.bench_function("eval_s/constant", |b| b.iter(|| constant.eval_with_scratch(black_box(&[]), &mut scratch)));
@@ -392,7 +392,7 @@ fn bench_eval_args(c: &mut Criterion) {
         ("with_paren", "(x0+x1)*(x2-x3)/(x4+x5)"),
         ("without_paren", "x0+x1*x2-x3/x4+x5"),
     ] {
-        let expr = Builder::<f64, 6>::new(formula, names).compile().unwrap();
+        let expr = Builder::<Complex<f64>, 6>::new(formula, names).compile().unwrap();
         g.bench_function(name, |b| b.iter(|| expr.eval(black_box(&args))));
     }
     g.finish();
@@ -401,7 +401,7 @@ fn bench_eval_args(c: &mut Criterion) {
     let names: [String; 100] = std::array::from_fn(|i| format!("x{i}"));
     let refs: [&str; 100] = std::array::from_fn(|i| names[i].as_str());
     let args: [C; 100] = std::array::from_fn(|i| Complex::new(1.0 + i as f64 * 0.01, 0.1));
-    let expr = Builder::<f64, 100>::new(&sum_of_args(100), refs).compile().unwrap();
+    let expr = Builder::<Complex<f64>, 100>::new(&sum_of_args(100), refs).compile().unwrap();
     c.bench_function("eval/args_many/100", |b| b.iter(|| expr.eval(black_box(&args))));
 }
 
@@ -409,42 +409,45 @@ fn bench_eval_user_function(c: &mut Criterion) {
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group("eval/user_function");
 
-    let f = UserFn::<f64>::new("f", |[x]| x * x + Complex::new(1.0, 0.0));
-    let expr = Builder::<f64, 1>::new("f(x)", ["x"]).with_user_functions([f.clone()]).compile().unwrap();
+    let f = UserFn::<Complex<f64>>::new("f", |[x]| x * x + Complex::new(1.0, 0.0));
+    let expr = Builder::<Complex<f64>, 1>::new("f(x)", ["x"]).with_user_functions([f.clone()]).compile().unwrap();
     g.bench_function("unary_x1", |b| b.iter(|| expr.eval(black_box(&[x]))));
 
-    let expr = Builder::<f64, 1>::new("f(x) + f(x+1) + f(x+2)", ["x"])
+    let expr = Builder::<Complex<f64>, 1>::new("f(x) + f(x+1) + f(x+2)", ["x"])
         .with_user_functions([f])
         .compile()
         .unwrap();
     g.bench_function("unary_x3", |b| b.iter(|| expr.eval(black_box(&[x]))));
 
-    let h = UserFn::<f64>::new("h", |[a, b]| a * b);
-    let expr = Builder::<f64, 1>::new("h(x, x+1)", ["x"]).with_user_functions([h]).compile().unwrap();
+    let h = UserFn::<Complex<f64>>::new("h", |[a, b]| a * b);
+    let expr = Builder::<Complex<f64>, 1>::new("h(x, x+1)", ["x"]).with_user_functions([h]).compile().unwrap();
     g.bench_function("binary", |b| b.iter(|| expr.eval(black_box(&[x]))));
 
     g.finish();
 }
 
-/// For each unary builtin, compare:
-///   direct_num_complex : num_complex's own implementation
-///   direct_formulac    : formulac::core::ComplexMath (same algorithm as the VM calls)
-///   parsed             : compiled closure
-/// `parsed - direct_formulac` is the VM overhead (what R1-R3 target).
+/// Benchmarks evaluation of builtin unary functions through compiled formulas.
 macro_rules! bench_builtin_unary {
     ($c:expr, $($f:ident),* $(,)?) => {{
         let x = Complex::new(1.0_f64, 0.5);
+
         $(
             {
-                let mut g = $c.benchmark_group(concat!("eval/builtin/", stringify!($f)));
-                g.bench_function("direct_num_complex", |b| b.iter(|| black_box(x).$f()));
-                g.bench_function("direct_formulac", |b| {
-                    b.iter(|| formulac::core::ComplexMath::$f(black_box(x)))
+                let mut g = $c.benchmark_group(
+                    concat!("eval/builtin/", stringify!($f))
+                );
+
+                let expr = Builder::<Complex<f64>, 1>::new(
+                    concat!(stringify!($f), "(x)"),
+                    ["x"],
+                )
+                .compile()
+                .unwrap();
+
+                g.bench_function("parsed", |b| {
+                    b.iter(|| expr.eval(black_box(&[x])))
                 });
-                let expr = Builder::<f64, 1>::new(concat!(stringify!($f), "(x)"), ["x"])
-                    .compile()
-                    .unwrap();
-                g.bench_function("parsed", |b| b.iter(|| expr.eval(black_box(&[x]))));
+
                 g.finish();
             }
         )*
@@ -468,23 +471,35 @@ fn bench_eval_builtin_pow(c: &mut Criterion) {
     let y = Complex::new(2.0_f64, -0.5);
 
     let mut g = c.benchmark_group("eval/builtin/pow");
-    g.bench_function("direct_num_complex", |b| b.iter(|| black_box(x).powc(black_box(y))));
-    g.bench_function("direct_formulac", |b| {
-        b.iter(|| formulac::core::ComplexMath::powc(black_box(x), black_box(y)))
+
+    let expr = Builder::<Complex<f64>, 2>::new(
+        "pow(x, y)",
+        ["x", "y"],
+    )
+    .compile()
+    .unwrap();
+
+    g.bench_function("parsed", |b| {
+        b.iter(|| expr.eval(black_box(&[x, y])))
     });
-    let expr = Builder::<f64, 2>::new("pow(x, y)", ["x", "y"]).compile().unwrap();
-    g.bench_function("parsed", |b| b.iter(|| expr.eval(black_box(&[x, y]))));
+
     g.finish();
 
-    let n = 3_i32;
     let yi = Complex::new(3.0_f64, 0.0);
+
     let mut g = c.benchmark_group("eval/builtin/powi");
-    g.bench_function("direct_num_complex", |b| b.iter(|| black_box(x).powi(black_box(n))));
-    g.bench_function("direct_formulac", |b| {
-        b.iter(|| formulac::core::ComplexMath::powi(black_box(x), black_box(n)))
+
+    let expr = Builder::<Complex<f64>, 2>::new(
+        "powi(x, y)",
+        ["x", "y"],
+    )
+    .compile()
+    .unwrap();
+
+    g.bench_function("parsed", |b| {
+        b.iter(|| expr.eval(black_box(&[x, yi])))
     });
-    let expr = Builder::<f64, 2>::new("powi(x, y)", ["x", "y"]).compile().unwrap();
-    g.bench_function("parsed", |b| b.iter(|| expr.eval(black_box(&[x, yi]))));
+
     g.finish();
 }
 
@@ -494,7 +509,7 @@ fn bench_eval_derivative_api(c: &mut Criterion) {
     let mut g = c.benchmark_group("eval_s/derivative_api");
     for (name, formula) in DIFF_CASE_SOURCES {
         // Pass the plain formula (without `diff`) so the derivative goes through `compile_with_derivative`.
-        let (_, df) = Builder::<f64, 1>::new(formula, ["x"])
+        let (_, df) = Builder::<Complex<f64>, 1>::new(formula, ["x"])
             .compile_with_derivative("x")
             .unwrap();
         let mut scratch = df.new_scratch();
@@ -509,7 +524,7 @@ fn bench_eval_polynomial(c: &mut Criterion) {
     let consts = poly_consts(10);
     let mut g = c.benchmark_group("eval_s/polynomial");
     for (name, formula) in polynomial_cases() {
-        let expr = Builder::<f64, 1>::new(&formula, ["x"])
+        let expr = Builder::<Complex<f64>, 1>::new(&formula, ["x"])
             .with_constants(consts.iter().cloned())
             .compile()
             .unwrap();
