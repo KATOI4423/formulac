@@ -78,7 +78,7 @@ fn main() {
 
 `formulac` is generic over the complex number type `T`.
 
-```rust
+```rust,ignore
 Builder::<Complex<f64>, 1>::new(...)
 ```
 
@@ -389,7 +389,7 @@ Notes:
 
 - `Builder::compile()` requires:
 
-```rust
+```rust,ignore
 T: Send + Sync + 'static
 ```
 

@@ -91,3 +91,7 @@ pub use expr::{
 pub use functions::{
     UserFn,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
