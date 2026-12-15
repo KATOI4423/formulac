@@ -100,6 +100,7 @@ impl<T: ComplexNum> AstNode<T> {
         }
     }
 
+    #[allow(clippy::doc_overindented_list_items)]
     /// Differentiates a built-in function call with respect to argument `var`.
     ///
     /// Applies the chain rule: if `f` is a built-in function and `x` is its argument,
