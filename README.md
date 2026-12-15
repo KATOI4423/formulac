@@ -1,39 +1,50 @@
 # formulac
 
 `formulac` is a Rust library for parsing, evaluating, and differentiating mathematical expressions.
-It supports complex numbers, user-defined functions, higher-order derivatives, and generic numeric types.
-Ideal for symbolic computation, mathematical simulations, and evaluating formulas in Rust applications.
+It supports complex number types, user-defined functions, and higher-order derivatives. Its generic design allows users to choose the numerical representation and precision appropriate for their applications.
+`formulac` focuses on the structure and evaluation of mathematical expressions, while the underlying numerical operations are provided by the complex number type.
 
 ## Features
 
-- **Generic numeric backend (T: Real)**
-  - Arbitrary-precision support via `Real` trait
-  - Supports `f64` as well as custom numeric types (e.g., arbitrary precision floats)
-  - Designed without requiring `Copy`, enabling efficient use of non-trivial numeric types
-- **Complex number support**
-  - Built on `num_complex::Complex<T>`.
+- **Generic complex number types**
+  - Works with types implementing the crate-defined `ComplexNum` trait.
+  - Supports `num_complex::Complex<f64>` and `num_complex::Complex<f32>` out of the box.
+  - Allows custom complex number implementations, including arbitrary-precision types.
+
+- **Separation of responsibilities**
+  - `formulac` focuses on parsing, structuring, compiling, and evaluating mathematical expressions.
+  - Numerical operations, including mathematical functions such as `sin`, `cos`, and `exp`, are provided through the `ComplexNum` trait.
+  - Users can choose the numerical implementation and precision appropriate for their applications.
+
 - **Const-generic API**
-  - Function argument arity is encoded in the type system (`Builder<T, N>`)
-  - Eliminates runtime argument length checks and enables compile-time optimization
+  - Function argument arity is encoded in the type system (`Builder<T, N>`).
+  - Eliminates runtime argument length checks and enables compile-time optimization.
+
 - **Reverse Polish Notation (RPN)**
-  - Converts infix expressions to RPN using the Shunting-Yard algorithm
-- **Built-in mathematical operators & functions**
-  - Supports `+`, `-`, `*`, `/`, `^`, and standard functions like `sin`, `cos`, `exp`, `ln`, and more
-  - See the [API Overview](#core-types--api-overview) for the list of available functions, constants, and operator symbols
+  - Converts infix expressions to RPN using the Shunting-Yard algorithm.
+
+- **Built-in mathematical operators and functions**
+  - Supports `+`, `-`, `*`, `/`, `^`, and standard functions like `sin`, `cos`, `exp`, `ln`, and more.
+  - See the [API Overview](#core-types--api-overview) for the list of available functions, constants, and operator symbols.
+
 - **Abstract Syntax Tree (AST)**
-  - Expressions are parsed into an AST, which is simplified and compiled into an executable structure
-  - `Builder::parse()` exposes the tree as a read-only `Expr`, so you can inspect it, simplify it, print it, or compile any part of it (see [Inspecting the Expression Tree](#inspecting-the-expression-tree))
+  - Expressions are parsed into an AST, which is simplified and compiled into an executable structure.
+  - `Builder::parse()` exposes the tree as a read-only `Expr`, so you can inspect it, simplify it, print it, or compile any part of it (see [Inspecting the Expression Tree](#inspecting-the-expression-tree)).
+
 - **Reusable compiled formulas**
-  - `Builder::compile()` returns a `CompiledFormula<T, N>` that is evaluated with `eval(...)` or `eval_with_scratch(...)`
-  - One formula can be shared across threads; give each thread its own `Scratch` to avoid per-call allocation
+  - `Builder::compile()` returns a `CompiledFormula<T, N>` that is evaluated with `eval(...)` or `eval_with_scratch(...)`.
+  - One formula can be shared across threads; give each thread its own `Scratch` to avoid per-call allocation.
+
 - **User-defined functions**
-  - Easily register custom functions via `Builder::with_user_functions`
+  - Easily register custom functions via `Builder::with_user_functions`.
+
 - **Symbolic differentiation**
-  - Supports `diff(...)` operator
-  - Higher-order derivatives supported
+  - Supports the `diff(...)` operator.
+  - Higher-order derivatives supported.
+
 - **Safe and dependency-light**
-  - No `unsafe`
-  - Minimal dependencies
+  - No `unsafe`.
+  - Minimal dependencies.
 
 ---
 
@@ -52,8 +63,8 @@ use num_complex::Complex;
 use formulac::Builder;
 
 fn main() {
-    // 1 argument: z for T = f64
-    let expr = Builder::<f64, 1>::new("sin(z) + a * cos(z)", ["z"])
+    // 1 argument: z for T = Complex<f64>
+    let expr = Builder::<Complex<f64>, 1>::new("sin(z) + a * cos(z)", ["z"])
         .with_constants([("a", Complex::new(3.0, 2.0))])
         .compile()
         .unwrap();
@@ -63,37 +74,46 @@ fn main() {
 }
 ```
 
-### Using Custom Numeric Types
+### Using Custom Complex Number Types
 
-`formulac` is generic over numeric type `T`.
+`formulac` is generic over the complex number type `T`.
 
 ```rust
-Builder::<f64, 1>::new(...)
+Builder::<Complex<f64>, 1>::new(...)
 ```
 
-can be replaced with other types implementing `Real`.
+can be used with any type implementing the crate-defined `ComplexNum` trait.
+
+#### Built-in Supported Types
+
+`formulac` provides support for:
+
+- `num_complex::Complex<f64>`
+- `num_complex::Complex<f32>` (enable `complex-f32` feature)
+
+No additional implementation is required when using these types.
 
 #### Requirements for `T`
 
-`T` must implement the crate-defined `Real` trait, which is used throughout the library
-as the underlying numeric type for `Complex<T>`.
+`T` must implement the crate-defined `ComplexNum` trait, which defines the numerical operations required by `formulac`.
 
-It provides:
+These operations include:
 
-- Basic arithmetic operations
-- Conversion from primitive numeric types
-- Mathematical constants and functions
+- Basic complex arithmetic
+- Mathematical functions such as `sin`, `cos`, `exp`, and `ln`
+- Other operations required for evaluating mathematical expressions
 
-This design allows integration with:
+For other complex number implementations, users can implement `ComplexNum` for their own types.
 
-- arbitrary precision floats
-- domain-specific numeric types
+This is particularly useful when working with:
 
-Note:
-- `T` is not required to implement `Copy`
-- Values are handled via `Clone` internally
+- Arbitrary-precision complex numbers
+- Custom numerical representations
+- Numerical types with application-specific precision or behavior
 
-For full details, see `crate::core::Real`.
+This design separates expression processing from numerical implementation. `formulac` uses the operations provided by the `ComplexNum` implementation without managing the underlying numerical representation or guaranteeing its precision.
+
+For full details, see `crate::core::Complex`.
 
 ### Registering a Custom Function
 
@@ -105,9 +125,12 @@ use formulac::{Builder, UserFn};
 
 fn main() {
     // Define a function f(x) = x^2 + 1
-    let func = UserFn::<f64>::new("f", |[x]| x * x + Complex::new(1.0, 0.0));
+    let func = UserFn::<Complex<f64>>::new(
+        "f",
+        |[x]| x * x + Complex::new(1.0, 0.0),
+    );
 
-    let builder = Builder::<f64, 0>::new("f(3)", [])
+    let builder = Builder::<Complex<f64>, 0>::new("f(3)", [])
         .with_user_functions([func]);
 
     let expr = builder.compile()
@@ -115,8 +138,8 @@ fn main() {
 
     assert_eq!(expr.eval(&[]), Complex::new(10.0, 0.0));
 
-    let func2 = UserFn::<f64>::new(
-        "f", // it conflicts the above function.
+    let func2 = UserFn::<Complex<f64>>::new(
+        "f", // it conflicts with the above function.
         |[x]| x + Complex::new(2.0, 1.0),
     );
 
@@ -133,8 +156,9 @@ fn main() {
 ## Differentiation Support
 
 `formulac` can represent **derivative expressions** in the AST.
-Built-in functions (e.g. `sin`, `cos`, `exp`, `ln`, …) already have derivative rules,
-but **user-defined functions require the user to explicitly register their derivative form**.
+
+Built-in mathematical functions (e.g. `sin`, `cos`, `exp`, `ln`, …) already have derivative rules, but **user-defined functions require the user to explicitly register their derivative form**.
+
 If no derivative is provided, `diff(...)` will result in an error at compile time (during `compile()`).
 
 **Note on Differential Order:**
@@ -148,12 +172,12 @@ You can directly write differentiation expressions using the `diff` operator:
 
 ```rust
 use num_complex::Complex;
-use formulac::{Builder, UserFn};
+use formulac::Builder;
 
 fn main() {
     // Differentiate sin(x) with respect to x
     let formula = "diff(sin(x), x)";
-    let expr = Builder::<f64, 1>::new(formula, ["x"])
+    let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
         .compile()
         .expect("Failed to compile formula");
 
@@ -166,12 +190,12 @@ When computing derivatives of order 2 or higher, specify the order:
 
 ```rust
 use num_complex::Complex;
-use formulac::{Builder, UserFn};
+use formulac::Builder;
 
 fn main() {
     // Differentiate sin(x) with respect to x
     let formula = "diff(sin(x), x, 2)";
-    let expr = Builder::<f64, 1>::new(formula, ["x"])
+    let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
         .compile()
         .expect("Failed to compile formula");
 
@@ -190,10 +214,14 @@ use formulac::{Builder, UserFn};
 
 fn main() {
     // Define f(x) = x^2, derivative f'(x) = 2x
-    let deriv = UserFn::<f64>::new("df", |[x]| Complex::new(2.0, 0.0) * x);
-    let func = UserFn::<f64>::new("f", |[x]| x * x).with_derivative([deriv]).unwrap();
+    let deriv = UserFn::<Complex<f64>>::new(
+        "df",
+        |[x]| Complex::new(2.0, 0.0) * x,
+    );
+    let func = UserFn::<Complex<f64>>::new("f", |[x]| x * x)
+        .with_derivative([deriv]).unwrap();
 
-    let expr = Builder::<f64, 1>::new("diff(f(x), x)", ["x"])
+    let expr = Builder::<Complex<f64>, 1>::new("diff(f(x), x)", ["x"])
         .with_user_functions([func])
         .compile()
         .expect("Failed to compile formula with UserFn");
@@ -213,26 +241,40 @@ use formulac::{Builder, UserFn};
 
 fn main() {
     // Define a partial derivative w.r.t x: ∂g/∂x = 2*x*y
-    let deriv_x = UserFn::<f64>::new("dg_dx", |[x, y]| Complex::new(2.0, 0.0) * x * y);
+    let deriv_x = UserFn::<Complex<f64>>::new(
+        "dg_dx",
+        |[x, y]| Complex::new(2.0, 0.0) * x * y,
+    );
+
     // Define a partial derivative w.r.t y: ∂g/∂y = x^2 + 3*y^2
-    let deriv_y = UserFn::<f64>::new("dg_dy", |[x, y]| x * x + Complex::new(3.0, 0.0) * y * y);
+    let deriv_y = UserFn::<Complex<f64>>::new(
+        "dg_dy",
+        |[x, y]| x * x + Complex::new(3.0, 0.0) * y * y,
+    );
+
     // Define g(x, y) = x^2 * y + y^3
-    let func = UserFn::<f64>::new("g", |[x, y]| x * x * y  + y * y * y)
-        .with_derivative([deriv_x, deriv_y]).unwrap();
+    let func = UserFn::<Complex<f64>>::new(
+        "g",
+        |[x, y]| x * x * y + y * y * y,
+    )
+    .with_derivative([deriv_x, deriv_y]).unwrap();
 
     // 2 arguments: x and y
     let args = [Complex::new(2.0, 0.0), Complex::new(3.0, 0.0)];
-    let expr_dx = Builder::<f64, 2>::new("diff(g(x, y), x)", ["x", "y"])
-        .with_user_functions([func.clone()]) // use it again later
+
+    let expr_dx = Builder::<Complex<f64>, 2>::new("diff(g(x, y), x)", ["x", "y"])
+        .with_user_functions([func.clone()])
         .compile()
         .unwrap();
+
     let result_dx = expr_dx.eval(&args);
     println!("∂g/∂x at (2, 3) = {}", result_dx); // 12
 
-    let expr_dy = Builder::<f64, 2>::new("diff(g(x, y), y)", ["x", "y"])
+    let expr_dy = Builder::<Complex<f64>, 2>::new("diff(g(x, y), y)", ["x", "y"])
         .with_user_functions([func])
         .compile()
         .unwrap();
+
     let result_dy = expr_dy.eval(&args);
     println!("∂g/∂y at (2, 3) = {}", result_dy); // 31
 }
@@ -241,19 +283,16 @@ fn main() {
 ## Inspecting the Expression Tree
 
 `Builder::parse()` returns the parsed formula as an `Expr`, a read-only expression tree.
-Use it when you need to analyze a formula rather than only evaluate it,
-for example to handle each term of a sum differently.
 
-- `Expr::kind()` / `ExprRef::kind()` tell what a node is (`ExprKind`): a number, an argument,
-  a unary or binary operator, or a function call. Child nodes are returned as `ExprRef`s.
-- `Builder::parse()` keeps the formula as written (`x - y` stays a subtraction).
-  `Expr::simplify()` returns the tree that `Builder::compile()` works on (`x - y` becomes `x + (-1)*y`).
+Use it when you need to analyze a formula rather than only evaluate it, for example to handle each term of a sum differently.
+
+- `Expr::kind()` / `ExprRef::kind()` tell what a node is (`ExprKind`): a number, an argument, a unary or binary operator, or a function call. Child nodes are returned as `ExprRef`s.
+- `Builder::parse()` keeps the formula as written (`x - y` stays a subtraction). `Expr::simplify()` returns the tree that `Builder::compile()` works on (`x - y` becomes `x + (-1)*y`).
 - `Expr::compile()` turns a tree into a `CompiledFormula`. Use `ExprRef::to_expr()` to compile a subtree.
 - `Expr` and `ExprRef` implement `Display`, which writes the tree back as a formula string.
 - Arguments are reported by both index and name; `arg_index(name)` looks up an index.
 - `Expr::differentiate(index)` returns the derivative tree, as used by `diff(...)` and `compile_with_derivative()`.
-- `structurally_eq()` tells whether two trees or subtrees are the same, and `contains_arg(index)`
-  tells whether a tree uses an argument.
+- `structurally_eq()` tells whether two trees or subtrees are the same, and `contains_arg(index)` tells whether a tree uses an argument.
 
 ```rust
 use formulac::Builder;
@@ -262,9 +301,16 @@ use formulac::operators::BinaryOperatorKind;
 use num_complex::Complex;
 
 /// Collects the top-level terms of a sum.
-fn terms<'a>(e: ExprRef<'a, f64, 1>, out: &mut Vec<ExprRef<'a, f64, 1>>) {
+fn terms<'a>(
+    e: ExprRef<'a, Complex<f64>, 1>,
+    out: &mut Vec<ExprRef<'a, Complex<f64>, 1>>,
+) {
     match e.kind() {
-        ExprKind::BinaryOperator { kind: BinaryOperatorKind::Add, left, right } => {
+        ExprKind::BinaryOperator {
+            kind: BinaryOperatorKind::Add,
+            left,
+            right,
+        } => {
             terms(left, out);
             terms(right, out);
         }
@@ -273,7 +319,7 @@ fn terms<'a>(e: ExprRef<'a, f64, 1>, out: &mut Vec<ExprRef<'a, f64, 1>>) {
 }
 
 fn main() {
-    let expr = Builder::<f64, 1>::new("3*z^2 - sin(z) + 1/z", ["z"])
+    let expr = Builder::<Complex<f64>, 1>::new("3*z^2 - sin(z) + 1/z", ["z"])
         .parse()
         .unwrap()
         .simplify();
@@ -286,6 +332,7 @@ fn main() {
         let value = part.to_expr().compile().eval(&[z]);
         println!("{part} = {value}");
     }
+
     // 3*powi(z, 2) = 12+0i
     // -1*sin(z) = -0.9092974268256817+0i
     // powi(z, -1) = 0.5+-0i
@@ -293,124 +340,136 @@ fn main() {
 ```
 
 Notes:
-- The exact shape of a simplified tree (term order, how a negation is written, ...) is an
-  implementation detail and may change between versions; only the value it computes is meant to stay the same.
-  Use the tree from `Builder::parse()` when you need the formula as written.
+
+- The exact shape of a simplified tree (term order, how a negation is written, ...) is an implementation detail and may change between versions; only the value it computes is meant to stay the same. Use the tree from `Builder::parse()` when you need the formula as written.
 - `Expr` is not `Send` or `Sync`. Compile it into a `CompiledFormula` to share it across threads.
-- `ExprKind`, `UnaryOperatorKind` and `BinaryOperatorKind` are `#[non_exhaustive]`;
-  include a wildcard arm when matching them.
+- `ExprKind`, `UnaryOperatorKind` and `BinaryOperatorKind` are `#[non_exhaustive]`; include a wildcard arm when matching them.
 
 ## Core Types & API Overview
 
 - **`Builder<T, const N: usize>`**
+
   Compiles a formula string into a structure `CompiledFormula` that evaluates the expression for given variable values.
 
+  `T` is the complex number type and must implement `ComplexNum`.
+
 - **`CompiledFormula<T, const N: usize>`**
+
   The compiled, immutable formula returned by `Builder::compile()`.
-  `eval(&args)` evaluates it with a freshly allocated working stack;
-  `eval_with_scratch(&args, &mut scratch)` reuses a `Scratch`.
-  Arguments are passed by reference and are not cloned by the API boundary.
-  Cloning is cheap (the compiled program is shared via `Arc`).
+
+  `eval(&args)` evaluates it with a freshly allocated working stack; `eval_with_scratch(&args, &mut scratch)` reuses a `Scratch`.
+
+  Arguments are passed by reference and are not cloned by the API boundary. Cloning is cheap (the compiled program is shared via `Arc`).
 
 - **`Scratch<T>`**
+
   A reusable working buffer for `eval_with_scratch`. Use one per thread; never share it.
 
 - **`UserFn<T>`**
+
   Represents a user-defined function.
-  Accepts a fixed-size array `[Complex<T>; N]` as arguments.
+
+  Accepts a fixed-size array `[T; N]` as arguments, where `T` implements `ComplexNum`.
 
 - **`Expr<T, const N: usize>`, `ExprRef<'a, T, N>`, `ExprKind<'a, T, N>`**
+
   A read-only view of the expression tree, returned by `Builder::parse()`.
-  `Expr` owns the tree, `ExprRef` refers to one node, and `ExprKind` tells what the node is.
-  `Expr` can also be simplified, differentiated, compiled and printed.
+
+  `Expr` owns the tree, `ExprRef` refers to one node, and `ExprKind` tells what the node is. `Expr` can also be simplified, differentiated, compiled and printed.
 
 ### Notes on Design
 
 - `T` is **not required to implement `Copy`**
-  - Enables support for heavy numeric types (e.g., arbitrary precision floats)
+  - Enables support for complex number types backed by heavy numerical representations (e.g., arbitrary-precision types).
+
 - Values are handled via `Clone`
-  - Cost depends on the underlying type
-  - For small types (e.g., `f64`), this is negligible
-  - For large types, this trades performance for flexibility
+  - Cost depends on the underlying type.
+  - For small types (e.g., `Complex<f64>`), this is negligible.
+  - For large types, this trades performance for flexibility.
+
 - `Builder::compile()` requires:
+
 ```rust
 T: Send + Sync + 'static
 ```
-  - The compiled program owns its data (constants, user functions) behind an `Arc`
-  - `CompiledFormula` is therefore `Send + Sync` and can be shared across threads
-  - The only mutable state is the `Scratch` buffer: give each thread its own
+
+  - The compiled program owns its data (constants, user functions) behind an `Arc`.
+  - `CompiledFormula` is therefore `Send + Sync` and can be shared across threads.
+  - The only mutable state is the `Scratch` buffer: give each thread its own.
 
 ### Available mathematical constants
 
-| String           | Value      | Description                               |
-| ---------------- | ---------- | ----------------------------------------- |
-| `E`              | `e`        | The base of natural logarithm (≈ 2.71828) |
-| `FRAC_1_PI`      | `1 / π`    | Reciprocal of π                           |
-| `FRAC_1_SQRT_2`  | `1 / √2`   | Reciprocal of square root of 2            |
-| `FRAC_2_PI`      | `2 / π`    | 2 divided by π                            |
-| `FRAC_2_SQRT_PI` | `2 / √π`   | 2 divided by square root of π             |
-| `FRAC_PI_2`      | `π / 2`    | Half of π                                 |
-| `FRAC_PI_3`      | `π / 3`    | One-third of π                            |
-| `FRAC_PI_4`      | `π / 4`    | One-fourth of π                           |
-| `FRAC_PI_6`      | `π / 6`    | One-sixth of π                            |
-| `FRAC_PI_8`      | `π / 8`    | One-eighth of π                           |
-| `LN_2`           | `ln(2)`    | Natural logarithm of 2                    |
-| `LN_10`          | `ln(10)`   | Natural logarithm of 10                   |
-| `LOG2_10`        | `log2(10)` | Base-2 logarithm of 10                    |
-| `LOG2_E`         | `log2(e)`  | Base-2 logarithm of e                     |
-| `LOG10_2`        | `log10(2)` | Base-10 logarithm of 2                    |
-| `LOG10_E`        | `log10(e)` | Base-10 logarithm of e                    |
-| `PI`             | `π`        | Ratio of circle circumference to diameter |
-| `SQRT_2`         | `√2`       | Square root of 2                          |
-| `TAU`            | `2 * π`    | Full circle in radians                    |
+| String | Value | Description |
+| --- | --- | --- |
+| `E` | `e` | The base of natural logarithm (≈ 2.71828) |
+| `FRAC_1_PI` | `1 / π` | Reciprocal of π |
+| `FRAC_1_SQRT_2` | `1 / √2` | Reciprocal of square root of 2 |
+| `FRAC_2_PI` | `2 / π` | 2 divided by π |
+| `FRAC_2_SQRT_PI` | `2 / √π` | 2 divided by square root of π |
+| `FRAC_PI_2` | `π / 2` | Half of π |
+| `FRAC_PI_3` | `π / 3` | One-third of π |
+| `FRAC_PI_4` | `π / 4` | One-fourth of π |
+| `FRAC_PI_6` | `π / 6` | One-sixth of π |
+| `FRAC_PI_8` | `π / 8` | One-eighth of π |
+| `LN_2` | `ln(2)` | Natural logarithm of 2 |
+| `LN_10` | `ln(10)` | Natural logarithm of 10 |
+| `LOG2_10` | `log2(10)` | Base-2 logarithm of 10 |
+| `LOG2_E` | `log2(e)` | Base-2 logarithm of e |
+| `LOG10_2` | `log10(2)` | Base-10 logarithm of 2 |
+| `LOG10_E` | `log10(e)` | Base-10 logarithm of e |
+| `PI` | `π` | Ratio of circle circumference to diameter |
+| `SQRT_2` | `√2` | Square root of 2 |
+| `TAU` | `2 * π` | Full circle in radians |
 
 ### Available unary operators
 
-| String | Function   | Description       |
-| ------ | ---------- | ----------------- |
-| `+`    | `Positive` | Identity operator |
-| `-`    | `Negative` | Negation operator |
+| String | Function | Description |
+| --- | --- | --- |
+| `+` | `Positive` | Identity operator |
+| `-` | `Negative` | Negation operator |
 
 ### Available binary operators
 
-| String | Function | Description    |
-| ------ | -------- | -------------- |
-| `+`    | `Add`    | Addition       |
-| `-`    | `Sub`    | Subtraction    |
-| `*`    | `Mul`    | Multiplication |
-| `/`    | `Div`    | Division       |
-| `^`    | `Pow`    | Power (x^y)    |
+| String | Function | Description |
+| --- | --- | --- |
+| `+` | `Add` | Addition |
+| `-` | `Sub` | Subtraction |
+| `*` | `Mul` | Multiplication |
+| `/` | `Div` | Division |
+| `^` | `Pow` | Power (x^y) |
 
 ### Available Functions
 
-| String  | Function     | Description                      |
-| ------- | ------------ | -------------------------------- |
-| `sin`   | `Sin(x)`     | Sine function                    |
-| `cos`   | `Cos(x)`     | Cosine function                  |
-| `tan`   | `Tan(x)`     | Tangent function                 |
-| `asin`  | `Asin(x)`    | Arc sine                         |
-| `acos`  | `Acos(x)`    | Arc cosine                       |
-| `atan`  | `Atan(x)`    | Arc tangent                      |
-| `sinh`  | `Sinh(x)`    | Hyperbolic sine                  |
-| `cosh`  | `Cosh(x)`    | Hyperbolic cosine                |
-| `tanh`  | `Tanh(x)`    | Hyperbolic tangent               |
-| `asinh` | `Asinh(x)`   | Hyperbolic arcsine               |
-| `acosh` | `Acosh(x)`   | Hyperbolic arccosine             |
-| `atanh` | `Atanh(x)`   | Hyperbolic arctangent            |
-| `exp`   | `Exp(x)`     | Exponential function e^x         |
-| `ln`    | `Ln(x)`      | Natural logarithm                |
-| `log10` | `Log10(x)`   | Base-10 logarithm                |
-| `sqrt`  | `Sqrt(x)`    | Square root                      |
-| `abs`   | `Abs(x)`     | Absolute value                   |
-| `conj`  | `Conj(x)`    | Complex conjugate                |
-| `pow`   | `Pow(x, y)`  | x raised to y (complex exponent) |
-| `powi`  | `Powi(x, n)` | x raised to integer n            |
+| String | Function | Description |
+| --- | --- | --- |
+| `sin` | `Sin(x)` | Sine function |
+| `cos` | `Cos(x)` | Cosine function |
+| `tan` | `Tan(x)` | Tangent function |
+| `asin` | `Asin(x)` | Arc sine |
+| `acos` | `Acos(x)` | Arc cosine |
+| `atan` | `Atan(x)` | Arc tangent |
+| `sinh` | `Sinh(x)` | Hyperbolic sine |
+| `cosh` | `Cosh(x)` | Hyperbolic cosine |
+| `tanh` | `Tanh(x)` | Hyperbolic tangent |
+| `asinh` | `Asinh(x)` | Hyperbolic arcsine |
+| `acosh` | `Acosh(x)` | Hyperbolic arccosine |
+| `atanh` | `Atanh(x)` | Hyperbolic arctangent |
+| `exp` | `Exp(x)` | Exponential function e^x |
+| `ln` | `Ln(x)` | Natural logarithm |
+| `log10` | `Log10(x)` | Base-10 logarithm |
+| `sqrt` | `Sqrt(x)` | Square root |
+| `abs` | `Abs(x)` | Absolute value |
+| `conj` | `Conj(x)` | Complex conjugate |
+| `pow` | `Pow(x, y)` | x raised to y (complex exponent) |
+| `powi` | `Powi(x, n)` | x raised to integer n |
+
+These functions are evaluated using the operations provided by the underlying type's `ComplexNum` implementation. They are not registered through `UserFn`.
 
 ### Available differential operator
 
-| String          | Function        | Description                                                          |
-| --------------- | --------------- | -------------------------------------------------------------------- |
-| `diff(f, x)`    | `diff(f, x)`    | First-order derivative of `f` with respect to `x`                    |
+| String | Function | Description |
+| --- | --- | --- |
+| `diff(f, x)` | `diff(f, x)` | First-order derivative of `f` with respect to `x` |
 | `diff(f, x, n)` | `diff(f, x, n)` | n-th order derivative of `f` with respect to `x` (**[`1`, `i8::MAX`]**) |
 
 ---
@@ -419,7 +478,7 @@ T: Send + Sync + 'static
 
 The `formulac` crate provides benchmarks using the Criterion crate to measure both compilation and execution performance.
 
-**Note**:
+**Note:**
 
 - Criterion is a dev-dependency, so benchmarks are only available in development builds.
 - :warning: Some benchmarks (e.g., 1000 nested operations) may take longer to run.
@@ -439,14 +498,13 @@ The benchmarks are located in `benches/benches.rs` and cover:
 - Practical expressions (polynomials, wave functions, exponential decay)
 - Comparison of direct calls vs. parsed calls for standard functions (sin, cos, pow, etc.)
 
-Multi-threaded evaluation (1 / 4 / 8 threads, `f64` and a multi-precision type) is measured in
-`benches/threads.rs`; run it with `cargo bench --bench threads`.
+Multi-threaded evaluation (1 / 4 / 8 threads, `f64` and a multi-precision type) is measured in `benches/threads.rs`; run it with `cargo bench --bench threads`.
 
 ### Run Benchmarks
 
 Run the benchmarks with:
 
-``` bash
+```bash
 cargo bench
 ```
 
@@ -456,7 +514,7 @@ Both `compile` and `exec` times are measured. Criterion generates detailed stati
 
 Open the generated HTML report in a browser to view benchmark results and comparisons:
 
-``` bash
+```bash
 xdg-open target/criterion/report/index.html
 ```
 
@@ -471,4 +529,5 @@ Licensed under **MIT OR Apache-2.0** — choose the license that best suits your
 ## Contribution & Contact
 
 Contributions, feature requests, and bug reports are welcome!
+
 Please feel free to open issues or submit pull requests via the GitHub repository.
