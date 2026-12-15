@@ -9,12 +9,12 @@
 #[cfg(test)]
 use crate::astnode::AstNode;
 #[cfg(test)]
-use crate::core::Real;
+use crate::core::ComplexNum;
 #[cfg(test)]
 use crate::functions::FunctionKind;
 
 #[cfg(test)]
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Pushes every non-leaf node (pre-order) onto `out`.
     fn collect_inner_nodes<'a>(&'a self, out: &mut Vec<&'a Self>) {
         match self {
@@ -89,15 +89,14 @@ impl<T: Real> AstNode<T> {
 
 #[cfg(test)]
 mod tests {
-    use num_complex::Complex;
-
     use super::*;
     use crate::constants::Constants;
     use crate::lexer;
     use crate::token::UserFnTable;
+    use num_complex::Complex;
 
-    fn parse(formula: &str) -> AstNode<f64> {
-        let mut constants = Constants::<f64>::new();
+    fn parse(formula: &str) -> AstNode<Complex<f64>> {
+        let mut constants = Constants::<Complex<f64>>::new();
         for (name, re, im) in [
             ("a0", 1.0, 2.0), ("a1", -2.0, 3.5), ("a2", 5.25, -0.22), ("a3", -0.03, 4.03),
             ("a4", 1.0, 0.0), ("w", 0.25, 0.333), ("phy", -2.0, 3.5), ("A", 5.25, -0.22),

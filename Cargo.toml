@@ -11,6 +11,11 @@ readme = "README.md"
 keywords = ["math", "parser", "complex", "expression", "formula"]
 categories = ["parsing", "science", "mathematics"]
 
+[features]
+default = ["complex-f64"]
+complex-f64 = []
+complex-f32 = []
+
 [dependencies]
 num-complex = "0.4.6"
 num-traits = "0.2.19"

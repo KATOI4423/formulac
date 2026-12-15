@@ -5,22 +5,24 @@
 //! This module provides a centralized store of predefined mathematical constants
 //! (E, PI, SQRT_2, etc.) that can be referenced in expressions.
 
-use num_complex::Complex;
 use std::collections::HashMap;
 
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 
 /// A collection of named mathematical constants.
 ///
-/// `Constants` maintains a mapping from constant names (`String`) to values (`Complex<T>`),
+/// `Constants` maintains a mapping from constant names (`String`) to values (`T`),
 /// allowing expressions to reference these values by name during parsing or evaluation.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Constants<T: Real>
+pub struct Constants<T: ComplexNum>
 {
-    map: HashMap<String, Complex<T>>,
+    map: HashMap<String, T>,
 }
 
-impl<T: Real> Constants<T>
+impl<T: ComplexNum> Constants<T>
 {
     /// Creates a default `Constants` table.
     pub fn new() -> Self {
@@ -35,7 +37,7 @@ impl<T: Real> Constants<T>
     where
         I: IntoIterator<Item = (S, V)>,
         S: Into<String>,
-        Complex<T>: From<V>,
+        T: From<V>,
     {
         let mut consts = Self::new();
         for (key, val) in items {
@@ -48,9 +50,9 @@ impl<T: Real> Constants<T>
     pub fn insert<S, V>(&mut self, key: S, value: V)
     where
         S: Into<String>,
-        Complex<T>: From<V>,
+        T: From<V>,
     {
-        self.map.insert(key.into(), Complex::from(value));
+        self.map.insert(key.into(), T::from(value));
     }
 
     /// Checks if a constant with the given name exists in the table.
@@ -62,12 +64,13 @@ impl<T: Real> Constants<T>
     }
 
     /// Retrieves a reference to the value of a constant by name.
-    pub fn get<S>(&self, key: S) -> Option<Complex<T>>
+    pub fn get<S>(&self, key: S) -> Option<T>
     where
         S: AsRef<str>,
+        T: Clone + From<T::Real>,
     {
         if let Some(v) = Self::resolve_builtin(key.as_ref()) {
-            return Some(Complex::from(v))
+            return Some(v)
         }
         self.map.get(key.as_ref()).cloned()
     }
@@ -94,16 +97,16 @@ impl<T: Real> Constants<T>
     }
 
     /// Returns an iterator over the constants.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Complex<T>)>
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &T)>
     {
         self.map.iter()
     }
 }
 
-impl<S, V, R: Real> FromIterator<(S, V)> for Constants<R>
+impl<S, V, R: ComplexNum> FromIterator<(S, V)> for Constants<R>
 where
     S: Into<String>,
-    Complex<R>: From<V>,
+    R: From<V>,
 {
     fn from_iter<T: IntoIterator<Item = (S, V)>>(iter: T) -> Self
     {
@@ -121,12 +124,14 @@ macro_rules! define_builtin_constants {
             $( $name, )*
         ];
 
-        impl<T: Real> Constants<T> {
+        impl<T: ComplexNum> Constants<T> {
             /// Helper to build builtin constants
             fn resolve_builtin(name: &str) -> Option<T>
+            where
+                T: From<T::Real>,
             {
                 match name {
-                    $( $name => Some(T::$func()), )*
+                    $( $name => Some(T::from(T::Real::$func())), )*
                     _ => None,
                 }
             }
@@ -156,7 +161,7 @@ define_builtin_constants! {
     "TAU" => tau,
 }
 
-impl<T: Real> Default for Constants<T>
+impl<T: ComplexNum> Default for Constants<T>
 {
     fn default() -> Self
     {
@@ -171,10 +176,10 @@ mod tests {
 
     #[test]
     fn test_new_insert_contains_get() {
-        let mut c = Constants::new();
+        let mut c = Constants::<Complex<f64>>::new();
         assert!(c.is_empty());
 
-        c.insert("PI", std::f64::consts::PI);
+        c.insert("PI", Complex::from(std::f64::consts::PI));
         assert!(c.contains("PI"));
 
         let pi = c.get("PI").expect("PI should be present");
@@ -185,8 +190,11 @@ mod tests {
 
     #[test]
     fn test_from_and_from_iter() {
-        let arr = [("PI", std::f64::consts::PI), ("E", std::f64::consts::E)];
-        let c = Constants::from(arr);
+        let arr = [
+            ("PI", Complex::from(std::f64::consts::PI)),
+            ("E", Complex::from(std::f64::consts::E)),
+        ];
+        let c = Constants::<Complex<f64>>::from(arr);
         assert!(c.contains("PI"));
         assert!(c.contains("E"));
 
@@ -194,14 +202,14 @@ mod tests {
             ("A", Complex::new(1.0, 0.5)),
             ("B", Complex::from(2.0f64)),
         ];
-        let c2: Constants<f64> = vec.into_iter().collect();
+        let c2: Constants<Complex<f64>> = vec.into_iter().collect();
         assert!(c2.contains("A"));
         assert!(c2.contains("B"));
     }
 
     #[test]
     fn test_keys_iter_and_names_len() {
-        let consts = Constants::<f64>::default();
+        let consts = Constants::<Complex<f64>>::default();
         let keys: Vec<&str> = consts.keys().collect();
         // expected number of default constants (matches Default implementation)
         assert_eq!(keys.len(), 0);
@@ -209,9 +217,9 @@ mod tests {
 
     #[test]
     fn test_iter_len_clear_is_empty() {
-        let mut c = Constants::new();
-        c.insert("X", 3.14);
-        c.insert("Y", 2.71);
+        let mut c = Constants::<Complex<f64>>::new();
+        c.insert("X", Complex::from(3.14));
+        c.insert("Y", Complex::from(2.71));
         assert_eq!(c.len(), 2);
 
         // iter yields (&String, &Complex<f64>)

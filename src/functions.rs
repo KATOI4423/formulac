@@ -3,13 +3,12 @@
 //! This module defines built-in mathematical functions used in expressions,
 //! and custom functions at runtime, which can be used in expression parsing and evaluation.
 
-use num_complex::Complex;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::vec::Drain;
 
 use crate::core::{
-    ComplexMath,
+    ComplexNum,
     Real,
 };
 use crate::err::InitializeError;
@@ -17,21 +16,21 @@ use crate::err::InitializeError;
 /// A trait representing a callable mathematical function.
 ///
 /// This trait is implemented by types that can be called with a fixed number
-/// of arguments and return a `Complex<T>` result. It is used in the AST
+/// of arguments and return a `T` result. It is used in the AST
 /// for evaluating both built-in functions (like `sin`, `cos`, `pow`) and
 /// user-defined functions.
 ///
 /// # Methods
 ///
-/// - `apply(&self, args: FunctionArgs<T>) -> Complex<T>`
+/// - `apply(&self, args: FunctionArgs<T>) -> T`
 ///   Evaluates the function with the given arguments. The length of `args`
 ///   must match the function's arity.
 ///
 /// - `arity(&self) -> usize`
 ///   Returns the number of arguments the function expects.
-pub trait FunctionCall<T: Real>: Apply<T> + Arity {}
+pub trait FunctionCall<T: ComplexNum>: Apply<T> + Arity {}
 
-impl<T: Real, U> FunctionCall<T> for U
+impl<T: ComplexNum, U> FunctionCall<T> for U
 where
     U: Apply<T> + Arity,
 {}
@@ -44,10 +43,10 @@ where
 ///
 /// Implementations are used by the expression evaluator for both built-in
 /// and user-defined functions.
-pub trait Apply<T: Real>
+pub trait Apply<T: ComplexNum>
 {
     /// Evaluates the function with the given arguments.
-    fn apply(&self, arg: Vec<Complex<T>>) -> Complex<T>;
+    fn apply(&self, arg: Vec<T>) -> T;
 }
 
 /// Describes the number of arguments accepted by a mathematical function.
@@ -96,14 +95,14 @@ macro_rules! functions {
             }
 
             #[inline(always)]
-            fn pop_array<T: Real, const N: usize>(stack: &mut Vec<Complex<T>>) -> [Complex<T>; N] {
+            fn pop_array<T: ComplexNum, const N: usize>(stack: &mut Vec<T>) -> [T; N] {
                 let base = stack.len() - N;
                 let mut it = stack.drain(base..); // move in the same order
                 std::array::from_fn(|_| it.next().unwrap()) // No alloc. No reverse.
             }
 
             #[inline]
-            pub(crate) fn apply_stack<T: Real>(&self, stack: &mut Vec<Complex<T>>) {
+            pub(crate) fn apply_stack<T: ComplexNum>(&self, stack: &mut Vec<T>) {
                 match self {
                     $( Self::$variant => {
                         const N: usize = count_args!($($arg),+);
@@ -123,9 +122,9 @@ macro_rules! functions {
             }
         }
 
-        impl<T: Real> Apply<T> for FunctionKind
+        impl<T: ComplexNum> Apply<T> for FunctionKind
         {
-            fn apply(&self, args: Vec<Complex<T>>) -> Complex<T> {
+            fn apply(&self, args: Vec<T>) -> T {
                 match self {
                     $( Self::$variant => {
                         let mut it = args.into_iter();
@@ -163,15 +162,16 @@ functions! {
     Ln    => { name: "ln",      apply: |x| x.ln() },
     Log10 => { name: "log10",   apply: |x| x.log10() },
     Sqrt  => { name: "sqrt",    apply: |x| x.sqrt() },
-    Abs   => { name: "abs",     apply: |x| x.abs() },
+    Abs   => { name: "abs",     apply: |x| T::from(x.abs()) },
     Conj  => { name: "conj",    apply: |x| x.conj() },
     Pow   => { name: "pow",     apply: |x, y| x.powc(y) },
-    Powi  => { name: "powi",    apply: |x, y| x.powi(y.re.to_i32()) },
+    Powi  => { name: "powi",    apply: |x, y| x.powi(y.re().to_i32()) },
 }
 
 #[cfg(test)]
 mod function_tests {
     use super::*;
+    use num_complex::Complex;
 
     fn c(re: f64, im: f64) -> Complex<f64> { Complex::new(re, im) }
     fn eq(a: Complex<f64>, b: Complex<f64>) -> bool { (a - b).norm() < 1e-10 }
@@ -251,7 +251,7 @@ mod function_tests {
 }
 
 /// Closure type for user-defined custom functions.
-type FuncType<T> = dyn Fn(&mut Drain<'_, Complex<T>>) -> Complex<T> + Send + Sync;
+type FuncType<T> = dyn Fn(&mut Drain<'_, T>) -> T + Send + Sync;
 
 /// A user-defined mathematical function.
 ///
@@ -263,13 +263,13 @@ type FuncType<T> = dyn Fn(&mut Drain<'_, Complex<T>>) -> Complex<T> + Send + Syn
 /// The function and all registered derivatives are required to be thread-safe
 /// so that a compiled formula can be evaluated concurrently.
 #[derive(Clone)]
-pub struct UserFn<T: Real>
+pub struct UserFn<T: ComplexNum>
 {
     inner: Arc<UserFnInner<T>>,
 }
 
 #[derive(Clone)]
-struct UserFnInner<T: Real>
+struct UserFnInner<T: ComplexNum>
 {
     func: Arc<FuncType<T>>,
     deriv: Vec<UserFn<T>>,
@@ -277,7 +277,7 @@ struct UserFnInner<T: Real>
     name: String,
 }
 
-impl<T: Real> UserFn<T> {
+impl<T: ComplexNum> UserFn<T> {
     /// Creates a new `UserFn`.
     ///
     /// # Arguments
@@ -286,7 +286,7 @@ impl<T: Real> UserFn<T> {
     /// * `func`  - A closure that receives an array of `N` complex values and returns a complex value.
     pub fn new<F, S, const N: usize>(name: S, func: F) -> Self
     where
-        F: Fn([Complex<T>; N]) -> Complex<T> + Send + Sync + 'static,
+        F: Fn([T; N]) -> T + Send + Sync + 'static,
         S: Into<String>,
     {
         let inner = UserFnInner {
@@ -316,11 +316,11 @@ impl<T: Real> UserFn<T> {
     ///
     /// let df = UserFn::new(
     ///     "square_deriv",
-    ///     |[x]| Complex::new(2.0, 0.0) * x,
+    ///     |[x]: [Complex<f64>; 1]| Complex::new(2.0, 0.0) * x,
     /// );
     /// let f = UserFn::new(
     ///     "square",
-    ///     |[x]| x * x,
+    ///     |[x]: [Complex<f64>; 1]| x * x,
     /// ).with_derivative([df]);
     /// ```
     pub fn with_derivative(mut self, diffs: impl IntoIterator<Item = Self>) -> Result<Self, InitializeError> {
@@ -351,11 +351,11 @@ impl<T: Real> UserFn<T> {
     ///
     /// let df = UserFn::new(
     ///     "deriv",
-    ///     |[x]| Complex::new(2.0, 0.0) * x,
+    ///     |[x]: [Complex<f64>; 1]| Complex::new(2.0, 0.0) * x,
     /// );
     /// let f = UserFn::new(
     ///     "square",
-    ///     |[x]| x * x,
+    ///     |[x]: [Complex<f64>; 1]| x * x,
     /// ).with_derivative(vec![df])
     /// .expect("Mistake derivative count");
     ///
@@ -366,7 +366,7 @@ impl<T: Real> UserFn<T> {
         self.inner.deriv.get(var)
     }
 
-    pub(crate) fn apply_stack(&self, stack: &mut Vec<Complex<T>>) {
+    pub(crate) fn apply_stack(&self, stack: &mut Vec<T>) {
         let base = stack.len() - self.inner.arity;
         let mut drain = stack.drain(base..);
         let result = (self.inner.func)(&mut drain);
@@ -375,20 +375,20 @@ impl<T: Real> UserFn<T> {
     }
 }
 
-impl<T: Real> Arity for UserFn<T>
+impl<T: ComplexNum> Arity for UserFn<T>
 {
     fn arity(&self) -> usize {
         self.inner.arity
     }
 }
 
-impl<T: Real> Apply<T> for UserFn<T> {
-    fn apply(&self, mut args: Vec<Complex<T>>) -> Complex<T> {
+impl<T: ComplexNum> Apply<T> for UserFn<T> {
+    fn apply(&self, mut args: Vec<T>) -> T {
         (self.inner.func)(&mut args.drain(..))
     }
 }
 
-impl<T: Real> std::fmt::Debug for UserFn<T> {
+impl<T: ComplexNum> std::fmt::Debug for UserFn<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UserFn")
             .field("name",  &self.inner.name)
@@ -397,7 +397,7 @@ impl<T: Real> std::fmt::Debug for UserFn<T> {
     }
 }
 
-impl<T: Real> PartialEq for UserFn<T> {
+impl<T: ComplexNum> PartialEq for UserFn<T> {
     /// Equality is based on `name` and `arity` only (closure cannot be compared).
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner) ||
@@ -408,6 +408,7 @@ impl<T: Real> PartialEq for UserFn<T> {
 #[cfg(test)]
 mod userfn_tests {
     use super::*;
+    use num_complex::Complex;
     use approx::assert_abs_diff_eq;
 
     fn c(re: f64, im: f64) -> Complex<f64> { Complex::new(re, im) }

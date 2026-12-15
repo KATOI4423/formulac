@@ -17,11 +17,13 @@
 //! Note: `abs` and `conj` are not differentiable in the complex domain
 //! and will return a [`ParseError`].
 
-use num_complex::Complex;
 use std::rc::Rc;
 
 use crate::astnode::AstNode;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 use crate::functions::{
     FunctionKind,
     UserFn,
@@ -30,8 +32,7 @@ use crate::err::ParseError;
 use crate::lexer::Span;
 use crate::operators::BinaryOperatorKind;
 
-
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Symbolically differentiates the AST with respect to argument `var`.
     pub(crate) fn differentiate(self, var: usize) -> Result<Self, ParseError> {
         match self {
@@ -163,8 +164,8 @@ impl<T: Real> AstNode<T> {
             FunctionKind::Atanh => Ok(dx / (Self::one(span) - x.powi(2))),
             FunctionKind::Exp   => Ok(dx * x.exp()),
             FunctionKind::Ln    => Ok(dx / x),
-            FunctionKind::Log10 => Ok(dx * Self::Number { value: Complex::from(T::log10_e()), span } / x),
-            FunctionKind::Sqrt  => Ok(dx * Self::Number { value: Complex::from(T::from_f64(0.5)), span } / x.sqrt()),
+            FunctionKind::Log10 => Ok(dx * Self::Number { value: T::from(T::Real::log10_e()), span } / x),
+            FunctionKind::Sqrt  => Ok(dx * Self::Number { value: T::from(T::Real::from_f64(0.5)), span } / x.sqrt()),
             FunctionKind::Abs   => Err(ParseError::InvalidFormula {
                 reason: "`abs(z)` is not differentiable in the complex domain".into(),
                 span,
@@ -235,33 +236,37 @@ mod differentiate_tests {
     use crate::UserFn;
     use num_complex::Complex;
 
+    fn c(re: f64, im: f64) -> Complex<f64> {
+        Complex { re, im }
+    }
+
     #[test]
     fn differentiate_number() {
-        let node = AstNode::Number { value: Complex::new(5.0, 0.0), span: Span::from(0..1) };
+        let node = AstNode::Number { value: c(5.0, 0.0), span: Span::from(0..1) };
         let diff = node.differentiate(0).unwrap();
-        assert_eq!(diff, AstNode::Number { value: Complex::ZERO, span: Span::from(0..1) });
+        assert_eq!(diff, AstNode::Number { value: c(0.0, 0.0), span: Span::from(0..1) });
     }
 
     #[test]
     fn differentiate_argument() {
-        let node = AstNode::<f64>::Argument { index: 1, span: Span::from(0..1) };
+        let node = AstNode::<Complex<f64>>::Argument { index: 1, span: Span::from(0..1) };
         let diff = node.clone().differentiate(1).unwrap();
-        assert_eq!(diff, AstNode::Number { value: Complex::ONE, span: Span::from(0..1) });
+        assert_eq!(diff, AstNode::Number { value: c(1.0, 0.0), span: Span::from(0..1) });
         let diff_other = node.differentiate(0).unwrap();
-        assert_eq!(diff_other, AstNode::Number { value: Complex::ZERO, span: Span::from(0..1) });
+        assert_eq!(diff_other, AstNode::Number { value: c(0.0, 0.0), span: Span::from(0..1) });
     }
 
     #[test]
     fn differentiate_unary_operator() {
-        let node = -AstNode::<f64>::Argument { index: 0, span: Span::from(2..3) };
+        let node = -AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(2..3) };
         let diff = node.differentiate(0).unwrap();
         // d/dx(-x) = -1, where 1 is generated with the argument's span
-        assert_eq!(diff, -AstNode::Number { value: Complex::ONE, span: Span::from(2..3) });
+        assert_eq!(diff, -AstNode::Number { value: c(1.0, 0.0), span: Span::from(2..3) });
     }
 
     #[test]
     fn differentiate_binary_add() {
-        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } + AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(4..5) };
+        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } + AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..5) };
         let diff = node.differentiate(0).unwrap();
         // d/dx (x + 2) = 1 + 0
         // The constants are generated with the spans of the original nodes
@@ -275,7 +280,7 @@ mod differentiate_tests {
 
     #[test]
     fn differentiate_function_sin() {
-        let node = AstNode::<f64>::Argument { index: 0, span: Span::from(2..3) }.sin();
+        let node = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(2..3) }.sin();
         let diff = node.differentiate(0).unwrap();
         // d/dx sin(x) = cos(x) * 1
         // The constant 1 is generated with the function's span (which is the argument's span)
@@ -290,7 +295,7 @@ mod differentiate_tests {
     #[test]
     fn differentiate_derivative_order() {
         let node = AstNode::Derivative {
-            expr: Rc::new(AstNode::<f64>::Argument { index: 0, span: Span::from(2..3) }),
+            expr: Rc::new(AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(2..3) }),
             var: 0,
             order: 1,
             span: Span::from(0..4),
@@ -311,7 +316,7 @@ mod differentiate_tests {
     #[test]
     fn differentiate_mul_x2() {
         // f(x) = x * x
-        let node = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) }.mul(AstNode::Argument { index: 0, span: Span::from(4..5) }).differentiate(0)
+        let node = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) }.mul(AstNode::Argument { index: 0, span: Span::from(4..5) }).differentiate(0)
             .unwrap().simplify();
         // d/dx (x * x) = 1 * x + x * 1 simplified = x + x = 2x
         // This is either Add or Mul depending on simplification level
@@ -327,12 +332,12 @@ mod differentiate_tests {
     #[test]
     fn differentiate_builtin_functions() {
         let span = Span::from(2..3);
-        let x = AstNode::<f64>::Argument { index: 0, span };
-        let y = AstNode::<f64>::Argument { index: 1, span };
+        let x = AstNode::<Complex<f64>>::Argument { index: 0, span };
+        let y = AstNode::<Complex<f64>>::Argument { index: 1, span };
         let one = AstNode::one(span);
-        let three = AstNode::Number { value: Complex::new(3.0, 0.0), span };
-        let half = AstNode::Number { value: Complex::new(0.5, 0.0), span };
-        let log10_e = AstNode::Number { value: Complex::new(std::f64::consts::LOG10_E, 0.0), span };
+        let three = AstNode::Number { value: c(3.0, 0.0), span };
+        let half = AstNode::Number { value: c(0.5, 0.0), span };
+        let log10_e = AstNode::Number { value: c(std::f64::consts::LOG10_E, 0.0), span };
 
         let cases = vec![
             (
@@ -443,8 +448,8 @@ mod differentiate_tests {
         let args = {
             let x = AstNode::Argument { index: 0, span };
             let y = AstNode::Argument { index: 1, span };
-            let pos = AstNode::Number { value: Complex::new(2.0, 1.0), span };
-            let neg = AstNode::Number { value: Complex::new(-2.0, 3.0), span };
+            let pos = AstNode::Number { value: c(2.0, 1.0), span };
+            let neg = AstNode::Number { value: c(-2.0, 3.0), span };
 
             [
                 pos.clone() * x.clone(),
@@ -458,11 +463,11 @@ mod differentiate_tests {
         let funcs = [
             UserFn::new("x^2", |[x]| x * x)
                 .with_derivative([
-                    UserFn::new("2*x", |[x]| Complex::new(2.0, 0.0) * x),
+                    UserFn::new("2*x", |[x]| c(2.0, 0.0) * x),
                 ]).unwrap(),
-            UserFn::new("sin(x)", |[x]| x.sin())
+            UserFn::new("sin(x)", |[x]: [Complex<f64>; _]| x.sin())
                 .with_derivative([
-                    UserFn::new("cos(x)", |[x]| x.cos()),
+                    UserFn::new("cos(x)", |[x]: [Complex<f64>; _]| x.cos()),
                 ]).unwrap(),
         ];
 
@@ -498,11 +503,11 @@ mod differentiate_tests {
         let y = AstNode::Argument { index: 1, span };
 
         let pos = AstNode::Number {
-            value: Complex::new(2.0, 1.0),
+            value: c(2.0, 1.0),
             span,
         };
         let neg = AstNode::Number {
-            value: Complex::new(-4.0, 3.0),
+            value: c(-4.0, 3.0),
             span,
         };
 
@@ -512,7 +517,7 @@ mod differentiate_tests {
         let func = UserFn::new("u^2+uv", |[u, v]| u * u + u * v)
             .with_derivative([
                 UserFn::new("2*u+v", |[u, v]| {
-                    Complex::new(2.0, 0.0) * u + v
+                    c(2.0, 0.0) * u + v
                 }),
                 UserFn::new("u", |[u, _v]| u),
             ])

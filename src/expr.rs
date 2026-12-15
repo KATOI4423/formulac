@@ -14,8 +14,9 @@
 //! use formulac::Builder;
 //! use formulac::expr::{ExprKind, ExprRef};
 //! use formulac::operators::BinaryOperatorKind;
+//! use num_complex::Complex;
 //!
-//! fn collect_terms<'a>(e: ExprRef<'a, f64, 1>, out: &mut Vec<ExprRef<'a, f64, 1>>) {
+//! fn collect_terms<'a>(e: ExprRef<'a, Complex<f64>, 1>, out: &mut Vec<ExprRef<'a, Complex<f64>, 1>>) {
 //!     match e.kind() {
 //!         ExprKind::BinaryOperator { kind: BinaryOperatorKind::Add, left, right } => {
 //!             collect_terms(left, out);
@@ -25,23 +26,22 @@
 //!     }
 //! }
 //!
-//! let expr = Builder::<f64, 1>::new("z^2 + sin(z) + 3", ["z"]).parse().unwrap();
+//! let expr = Builder::<Complex<f64>, 1>::new("z^2 + sin(z) + 3", ["z"]).parse().unwrap();
 //! let mut terms = Vec::new();
 //! collect_terms(expr.view(), &mut terms);
 //! assert_eq!(terms.len(), 3);
 //! ```
 
-use num_complex::Complex;
 use std::fmt;
-use std::ops::{
-    AddAssign,
-    MulAssign,
-};
 use std::rc::Rc;
+
+use num_traits::Zero;
 
 use crate::astnode::AstNode;
 use crate::builder::CompiledFormula;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+};
 use crate::err::ParseError;
 use crate::functions::{
     FunctionKind,
@@ -61,12 +61,12 @@ use crate::operators::{
 /// Cloning is cheap: subtrees are shared. An `Expr` is not `Send` or `Sync`;
 /// use it on the thread that created it.
 #[derive(Debug, Clone)]
-pub struct Expr<T: Real, const N: usize> {
+pub struct Expr<T: ComplexNum, const N: usize> {
     root: AstNode<T>,
     args: Rc<[String; N]>,
 }
 
-impl<T: Real, const N: usize> Expr<T, N> {
+impl<T: ComplexNum, const N: usize> Expr<T, N> {
     pub(crate) fn new(root: AstNode<T>, args: [String; N]) -> Self {
         Self { root, args: Rc::new(args) }
     }
@@ -94,8 +94,9 @@ impl<T: Real, const N: usize> Expr<T, N> {
     /// ```rust
     /// use formulac::Builder;
     /// use formulac::expr::ExprKind;
+    /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 2>::new("y", ["x", "y"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 2>::new("y", ["x", "y"]).parse().unwrap();
     /// let y = expr.arg_index("y").unwrap();
     /// assert!(matches!(expr.kind(), ExprKind::Argument { index, .. } if index == y));
     /// assert_eq!(expr.arg_index("z"), None);
@@ -132,8 +133,9 @@ impl<T: Real, const N: usize> Expr<T, N> {
     /// use formulac::Builder;
     /// use formulac::expr::ExprKind;
     /// use formulac::functions::FunctionKind;
+    /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 1>::new("1 / z", ["z"]).parse().unwrap().simplify();
+    /// let expr = Builder::<Complex<f64>, 1>::new("1 / z", ["z"]).parse().unwrap().simplify();
     ///
     /// // z^-1
     /// let ExprKind::FunctionCall { kind: FunctionKind::Powi, args } = expr.kind() else {
@@ -142,8 +144,6 @@ impl<T: Real, const N: usize> Expr<T, N> {
     /// assert!(matches!(args[1].kind(), ExprKind::Number { value } if value.re == -1.0));
     /// ```
     pub fn simplify(self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         Self { root: self.root.simplify(), args: self.args }
     }
@@ -164,7 +164,7 @@ impl<T: Real, const N: usize> Expr<T, N> {
     /// use formulac::expr::ExprKind;
     /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 1>::new("sin(z) + z^2", ["z"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 1>::new("sin(z) + z^2", ["z"]).parse().unwrap();
     /// let ExprKind::BinaryOperator { left, right, .. } = expr.kind() else { unreachable!() };
     ///
     /// // Compile each term on its own.
@@ -201,7 +201,7 @@ impl<T: Real, const N: usize> Expr<T, N> {
     /// use formulac::Builder;
     /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 2>::new("x^3 + x*y", ["x", "y"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 2>::new("x^3 + x*y", ["x", "y"]).parse().unwrap();
     /// let x = expr.arg_index("x").unwrap();
     /// let dx = expr.differentiate(x).unwrap().simplify();
     ///
@@ -224,12 +224,12 @@ impl<T: Real, const N: usize> Expr<T, N> {
 ///
 /// It is `Copy`, so it can be passed around freely while walking the tree.
 #[derive(Debug, Clone, Copy)]
-pub struct ExprRef<'a, T: Real, const N: usize> {
+pub struct ExprRef<'a, T: ComplexNum, const N: usize> {
     node: &'a AstNode<T>,
     args: &'a Rc<[String; N]>,
 }
 
-impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
+impl<'a, T: ComplexNum, const N: usize> ExprRef<'a, T, N> {
     fn child(&self, node: &'a AstNode<T>) -> Self {
         Self { node, args: self.args }
     }
@@ -293,8 +293,9 @@ impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
     /// ```rust
     /// use formulac::Builder;
     /// use formulac::expr::ExprKind;
+    /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 2>::new("sin(x*y) + x*y", ["x", "y"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 2>::new("sin(x*y) + x*y", ["x", "y"]).parse().unwrap();
     /// let ExprKind::BinaryOperator { left, right, .. } = expr.kind() else { unreachable!() };
     /// let ExprKind::FunctionCall { args, .. } = left.kind() else { unreachable!() };
     ///
@@ -317,8 +318,9 @@ impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
     /// ```rust
     /// use formulac::Builder;
     /// use formulac::expr::ExprKind;
+    /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 2>::new("x*y + sin(y)", ["x", "y"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 2>::new("x*y + sin(y)", ["x", "y"]).parse().unwrap();
     /// let x = expr.arg_index("x").unwrap();
     /// let ExprKind::BinaryOperator { left, right, .. } = expr.kind() else { unreachable!() };
     ///
@@ -352,17 +354,17 @@ enum Prec {
     Atom,
 }
 
-impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
+impl<'a, T: ComplexNum, const N: usize> ExprRef<'a, T, N> {
     /// Returns how tightly this node binds, and whether it starts with a sign
     /// (a unary operator or a negative literal).
     fn prec(&self) -> (Prec, bool) {
         match self.node {
             AstNode::Number { value, .. } => {
-                let negative = |v: &T| *v < T::zero();
-                if value.im.is_zero() {
-                    (if negative(&value.re) { Prec::Pow } else { Prec::Atom }, negative(&value.re))
-                } else if value.re.is_zero() {
-                    (if negative(&value.im) { Prec::Pow } else { Prec::Atom }, negative(&value.im))
+                let negative = |v: &T::Real| *v < T::Real::zero();
+                if value.im().is_zero() {
+                    (if negative(&value.re()) { Prec::Pow } else { Prec::Atom }, negative(&value.re()))
+                } else if value.re().is_zero() {
+                    (if negative(&value.im()) { Prec::Pow } else { Prec::Atom }, negative(&value.im()))
                 } else {
                     (Prec::Add, false)
                 }
@@ -382,14 +384,14 @@ impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
 
     fn fmt_paren(&self, f: &mut fmt::Formatter<'_>, paren: bool) -> fmt::Result
     where
-        T: fmt::Display,
+        T::Real : fmt::Display,
     {
         if paren { write!(f, "({self})") } else { write!(f, "{self}") }
     }
 
     fn fmt_args(&self, f: &mut fmt::Formatter<'_>, name: &str, args: &[ExprRef<'a, T, N>]) -> fmt::Result
     where
-        T: fmt::Display,
+        T::Real : fmt::Display,
     {
         write!(f, "{name}(")?;
         for (i, arg) in args.iter().enumerate() {
@@ -417,22 +419,26 @@ impl<'a, T: Real, const N: usize> ExprRef<'a, T, N> {
 /// # Example
 /// ```rust
 /// use formulac::Builder;
+/// use num_complex::Complex;
 ///
-/// let expr = Builder::<f64, 1>::new("2 - -z  *(z+1)", ["z"]).parse().unwrap();
+/// let expr = Builder::<Complex<f64>, 1>::new("2 - -z  *(z+1)", ["z"]).parse().unwrap();
 /// assert_eq!(expr.to_string(), "2 - -z*(z + 1)");
 /// ```
-impl<T: Real + fmt::Display, const N: usize> fmt::Display for ExprRef<'_, T, N> {
+impl<T: ComplexNum, const N: usize> fmt::Display for ExprRef<'_, T, N>
+where
+    T::Real : fmt::Display,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind() {
             ExprKind::Number { value } => {
-                if value.im.is_zero() {
-                    write!(f, "{}", value.re)
-                } else if value.re.is_zero() {
-                    write!(f, "{}i", value.im)
-                } else if value.im < T::zero() {
-                    write!(f, "{}-{}i", value.re, -value.im.clone())
+                if value.im().is_zero() {
+                    write!(f, "{}", value.re())
+                } else if value.re().is_zero() {
+                    write!(f, "{}i", value.im())
+                } else if value.im() < T::Real::zero() {
+                    write!(f, "{}-{}i", value.re(), -value.im())
                 } else {
-                    write!(f, "{}+{}i", value.re, value.im)
+                    write!(f, "{}+{}i", value.re(), value.im())
                 }
             }
             ExprKind::Argument { name, .. } => write!(f, "{name}"),
@@ -466,7 +472,10 @@ impl<T: Real + fmt::Display, const N: usize> fmt::Display for ExprRef<'_, T, N> 
 }
 
 /// Writes the expression as a formula string. See the implementation for [`ExprRef`].
-impl<T: Real + fmt::Display, const N: usize> fmt::Display for Expr<T, N> {
+impl<T: ComplexNum, const N: usize> fmt::Display for Expr<T, N>
+where
+    T::Real : fmt::Display,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.view().fmt(f)
     }
@@ -478,11 +487,11 @@ impl<T: Real + fmt::Display, const N: usize> fmt::Display for Expr<T, N> {
 /// [`ExprRef`]s. Named constants such as `PI` appear as [`ExprKind::Number`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum ExprKind<'a, T: Real, const N: usize> {
+pub enum ExprKind<'a, T: ComplexNum, const N: usize> {
     /// A numeric literal or a named constant.
     Number {
         /// The value.
-        value: &'a Complex<T>,
+        value: &'a T,
     },
 
     /// An argument of the formula.
@@ -532,21 +541,26 @@ pub enum ExprKind<'a, T: Real, const N: usize> {
 mod tests {
     use super::*;
     use crate::Builder;
+    use num_complex::Complex;
 
-    fn parse(formula: &str) -> Expr<f64, 2> {
+    fn parse(formula: &str) -> Expr<Complex<f64>, 2> {
         Builder::new(formula, ["x", "y"]).parse().unwrap()
+    }
+
+    fn c(re: f64, im: f64) -> Complex<f64> {
+        Complex { re, im }
     }
 
     #[test]
     fn number() {
         let e = parse("2.5");
-        assert!(matches!(e.kind(), ExprKind::Number { value } if *value == Complex::new(2.5, 0.0)));
+        assert!(matches!(e.kind(), ExprKind::Number { value } if *value == c(2.5, 0.0)));
     }
 
     #[test]
     fn named_constant_is_number() {
         let e = parse("PI");
-        assert!(matches!(e.kind(), ExprKind::Number { value } if *value == Complex::new(std::f64::consts::PI, 0.0)));
+        assert!(matches!(e.kind(), ExprKind::Number { value } if *value == c(std::f64::consts::PI, 0.0)));
     }
 
     #[test]
@@ -606,7 +620,7 @@ mod tests {
 
     #[test]
     fn user_function_call() {
-        let double = UserFn::<f64>::new("double", |[v]| v * 2.0);
+        let double = UserFn::<Complex<f64>>::new("double", |[v]| v * 2.0);
         let e = Builder::new("double(x)", ["x"])
             .with_user_functions([double])
             .parse()
@@ -622,7 +636,7 @@ mod tests {
     fn diff_is_resolved() {
         // diff(x^2, x) is differentiated during parsing; no derivative node remains.
         let e = parse("diff(x^2, x)");
-        fn walk(e: ExprRef<'_, f64, 2>) {
+        fn walk(e: ExprRef<'_, Complex<f64>, 2>) {
             match e.kind() {
                 ExprKind::UnaryOperator { expr, .. } => walk(expr),
                 ExprKind::BinaryOperator { left, right, .. } => { walk(left); walk(right); }
@@ -644,7 +658,7 @@ mod tests {
     #[test]
     fn simplify_matches_compile_pipeline() {
         for formula in ["2 - -x", "3*x^2 + 2*x - 5", "x / y", "sin(x)^2 + cos(x)^2", "(x + y)^2"] {
-            let builder = Builder::<f64, 2>::new(formula, ["x", "y"]);
+            let builder = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]);
             let simplified = builder.parse().unwrap().simplify();
             assert!(simplified.root.structurally_eq(&builder.build_astnode().unwrap()), "{formula}");
         }
@@ -667,9 +681,9 @@ mod tests {
 
     #[test]
     fn compile_raw_and_simplified_trees() {
-        let points = [[Complex::new(0.3, -1.2), Complex::new(2.0, 0.5)], [Complex::new(-1.5, 0.0), Complex::new(0.7, 0.7)]];
+        let points = [[c(0.3, -1.2), c(2.0, 0.5)], [c(-1.5, 0.0), c(0.7, 0.7)]];
         for formula in ["2 - -x", "3*x^2 + 2*x - 5", "x / y", "sin(x) - cos(x)", "-x^2 * y", "(x + y)^3"] {
-            let builder = Builder::<f64, 2>::new(formula, ["x", "y"]);
+            let builder = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]);
             let expected = builder.compile().unwrap();
             let raw = builder.parse().unwrap().compile();
             let simplified = builder.parse().unwrap().simplify().compile();
@@ -683,7 +697,7 @@ mod tests {
     #[test]
     fn compile_subtrees_sum_to_whole() {
         let expr = parse("x^2 - 3*y + sin(x*y)").simplify();
-        fn terms<'a>(e: ExprRef<'a, f64, 2>, out: &mut Vec<ExprRef<'a, f64, 2>>) {
+        fn terms<'a>(e: ExprRef<'a, Complex<f64>, 2>, out: &mut Vec<ExprRef<'a, Complex<f64>, 2>>) {
             match e.kind() {
                 ExprKind::BinaryOperator { kind: BinaryOperatorKind::Add, left, right } => {
                     terms(left, out);
@@ -696,7 +710,7 @@ mod tests {
         terms(expr.view(), &mut parts);
         assert_eq!(parts.len(), 3);
 
-        let p = [Complex::new(1.1, 0.2), Complex::new(-0.4, 0.9)];
+        let p = [c(1.1, 0.2), c(-0.4, 0.9)];
         let sum: Complex<f64> = parts.iter().map(|t| t.to_expr().compile().eval(&p)).sum();
         assert_close(sum, expr.compile().eval(&p), "sum of terms");
     }
@@ -727,12 +741,12 @@ mod tests {
     #[test]
     fn display_numbers() {
         let show = |c: Complex<f64>| {
-            Builder::<f64, 1>::new("a*x", ["x"]).with_constants([("a", c)]).parse().unwrap().to_string()
+            Builder::<Complex<f64>, 1>::new("a*x", ["x"]).with_constants([("a", c)]).parse().unwrap().to_string()
         };
-        assert_eq!(show(Complex::new(-3.0, 0.0)), "-3*x");
-        assert_eq!(show(Complex::new(0.0, -2.0)), "-2i*x");
-        assert_eq!(show(Complex::new(1.5, 2.0)), "(1.5+2i)*x");
-        assert_eq!(show(Complex::new(1.0, -2.0)), "(1-2i)*x");
+        assert_eq!(show(c(-3.0, 0.0)), "-3*x");
+        assert_eq!(show(c(0.0, -2.0)), "-2i*x");
+        assert_eq!(show(c(1.5, 2.0)), "(1.5+2i)*x");
+        assert_eq!(show(c(1.0, -2.0)), "(1-2i)*x");
     }
 
     #[test]
@@ -742,7 +756,7 @@ mod tests {
 
     #[test]
     fn display_user_function() {
-        let double = UserFn::<f64>::new("double", |[v]| v * 2.0);
+        let double = UserFn::<Complex<f64>>::new("double", |[v]| v * 2.0);
         let e = Builder::new("double(x + 1)", ["x"]).with_user_functions([double]).parse().unwrap();
         assert_eq!(e.to_string(), "double(x + 1)");
     }
@@ -755,9 +769,9 @@ mod tests {
             "3.25e-3*x + 1e20", "2i*x + (1+2i)", "PI*x - E",
         ];
         for formula in formulas {
-            let expr = Builder::<f64, 2>::new(formula, ["x", "y"]).parse().unwrap();
+            let expr = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]).parse().unwrap();
             let printed = expr.to_string();
-            let reparsed = Builder::<f64, 2>::new(&printed, ["x", "y"]).parse().unwrap();
+            let reparsed = Builder::<Complex<f64>, 2>::new(&printed, ["x", "y"]).parse().unwrap();
             assert!(reparsed.root.structurally_eq(&expr.root), "{formula} -> {printed}");
         }
     }
@@ -768,13 +782,13 @@ mod tests {
             "x + y - 3", "x/(y/2)", "-x^2*y", "x^-y", "2 - -x", "-(x + y)", "sin(x - y)^-2",
             "2i*x + (1+2i)", "a*x + b", "(a + x)^b", "x - a*y", "y^a",
         ];
-        let constants = [("a", Complex::new(-2.0, 0.0)), ("b", Complex::new(1.0, -0.5))];
-        let p = [Complex::new(0.7, -0.3), Complex::new(-1.2, 0.4)];
+        let constants = [("a", c(-2.0, 0.0)), ("b", c(1.0, -0.5))];
+        let p = [c(0.7, -0.3), c(-1.2, 0.4)];
         for formula in formulas {
-            let builder = Builder::<f64, 2>::new(formula, ["x", "y"]).with_constants(constants);
+            let builder = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]).with_constants(constants);
             for expr in [builder.parse().unwrap(), builder.parse().unwrap().simplify()] {
                 let printed = expr.to_string();
-                let reparsed = Builder::<f64, 2>::new(&printed, ["x", "y"])
+                let reparsed = Builder::<Complex<f64>, 2>::new(&printed, ["x", "y"])
                     .parse()
                     .unwrap_or_else(|e| panic!("{formula} -> {printed}: {e:?}"));
                 assert_close(reparsed.compile().eval(&p), expr.compile().eval(&p), &printed);
@@ -784,9 +798,9 @@ mod tests {
 
     #[test]
     fn differentiate_matches_compile_with_derivative() {
-        let points = [[Complex::new(0.3, -1.2), Complex::new(2.0, 0.5)], [Complex::new(-1.5, 0.2), Complex::new(0.7, 0.7)]];
+        let points = [[c(0.3, -1.2), c(2.0, 0.5)], [c(-1.5, 0.2), c(0.7, 0.7)]];
         for formula in ["x^3 + x*y", "sin(x*y) / x", "exp(-x^2) * y", "sqrt(x + y)", "pow(x, y)"] {
-            let builder = Builder::<f64, 2>::new(formula, ["x", "y"]);
+            let builder = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]);
             for (index, name) in ["x", "y"].into_iter().enumerate() {
                 let (_, expected) = builder.compile_with_derivative(name).unwrap();
                 let simplified = builder.parse().unwrap().simplify().differentiate(index).unwrap().simplify().compile();
@@ -858,7 +872,7 @@ mod tests {
 
     #[test]
     fn parse_error_is_reported() {
-        assert!(Builder::<f64, 1>::new("x +", ["x"]).parse().is_err());
-        assert!(Builder::<f64, 1>::new("unknown(x)", ["x"]).parse().is_err());
+        assert!(Builder::<Complex<f64>, 1>::new("x +", ["x"]).parse().is_err());
+        assert!(Builder::<Complex<f64>, 1>::new("unknown(x)", ["x"]).parse().is_err());
     }
 }

@@ -12,20 +12,14 @@
 //! The public API is [`AstNode::simplify`], which recursively applies
 //! all of the above transformations.
 
-use num_complex::Complex;
 use num_traits::{
-    One,
     Zero,
-};
-use std::ops::{
-    AddAssign,
-    MulAssign,
 };
 use std::rc::Rc;
 
 use crate::astnode::AstNode;
 use crate::core::{
-    ComplexMath,
+    ComplexNum,
     Real,
 };
 use crate::functions::{
@@ -39,21 +33,19 @@ use crate::operators::{
 };
 
 /// One group of terms of an addition that share the same symbolic factors.
-struct LikeTermGroup<T: Real> {
+struct LikeTermGroup<T: ComplexNum> {
     /// Symbolic factors in canonical order (numeric factors removed).
     key: Vec<AstNode<T>>,
     /// Product of the numeric factors, summed over the group.
-    coeff: Complex<T>,
+    coeff: T,
     /// Only kept for terms that were split; a single-factor term is its own key.
     original: Option<AstNode<T>>,
     merged: bool,
 }
 
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Simplifies the AST by constant-folding and algebraic normalization.
     pub(crate) fn simplify(self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         match self {
             Self::UnaryOperator { kind, expr, span } => {
@@ -85,7 +77,6 @@ impl<T: Real> AstNode<T> {
     where
         F: FunctionCall<T>,
         G: FnOnce(F,Span, Vec<Rc<Self>>) -> Self,
-        Complex<T>: AddAssign + MulAssign,
     {
         let args: Vec<_> = args.into_iter().map(|arg| {
             let ast = Self::unwrap_rc(arg);
@@ -93,7 +84,7 @@ impl<T: Real> AstNode<T> {
         }).collect();
         let all_numbers  = args.iter().all(|a| matches!(**a, Self::Number { .. }));
         if all_numbers {
-            let nums: Vec<Complex<T>> = args.iter()
+            let nums: Vec<T> = args.iter()
                 .map(|a|
                     match a.as_ref() {
                         Self::Number { value, .. } => value.clone(),
@@ -108,8 +99,6 @@ impl<T: Real> AstNode<T> {
     }
 
     fn fold_unary(kind: UnaryOperatorKind, span: Span, expr: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let expr = expr.simplify();
 
@@ -121,13 +110,11 @@ impl<T: Real> AstNode<T> {
         // else => kind == unaryOperatorKind::Negative
         match expr {
             Self::Number { value, span } => Self::Number { value: kind.apply(value), span },
-            other => Self::fold_mul(span, Self::Number { value: -Complex::one(), span }, other),
+            other => Self::fold_mul(span, Self::Number { value: -T::one(), span }, other),
         }
     }
 
     fn fold_binary(kind: BinaryOperatorKind, span: Span, left: Self, right: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let left  = left.simplify();
         let right = right.simplify();
@@ -136,7 +123,7 @@ impl<T: Real> AstNode<T> {
         if let (Self::Number { value: l, span: ls }, Self::Number { value: r, .. }) = (&left, &right) {
             // Use powi instead of Pow::apply (powc) to avoid rounding errors.
             if kind == BinaryOperatorKind::Pow && Self::is_i32_compatible(r) {
-                return Self::Number { value: l.powi(r.re.to_i32()), span: *ls }
+                return Self::Number { value: l.clone().powi(r.re().to_i32()), span: *ls }
             }
             return Self::Number { value: kind.apply(l.clone(), r.clone()), span: *ls };
         }
@@ -154,8 +141,6 @@ impl<T: Real> AstNode<T> {
 
     /// `left + right` with flattening, constant-folding, and like-term combining.
     fn fold_add(span: Span, left: Self, right: Self) -> Self
-    where
-        Complex<T>: AddAssign,
     {
         // 1. Flatten nested additions into a single term list.
         let mut terms = Vec::new();
@@ -163,11 +148,11 @@ impl<T: Real> AstNode<T> {
         Self::collect_add_terms(right, &mut terms);
 
         // 2. Separate numeric constants from symbolic terms.
-        let mut const_sum = Complex::zero();
+        let mut const_sum = T::zero();
         let mut sym_terms = Vec::new();
         for t in terms {
             match t {
-                Self::Number { value, .. } => const_sum += value,
+                Self::Number { value, .. } => const_sum = const_sum + value,
                 other           => sym_terms.push(other),
             }
         }
@@ -201,11 +186,11 @@ impl<T: Real> AstNode<T> {
     /// Splits a term into (symbolic factors in canonical order, numeric coefficient).
     ///
     /// `3*z*sin(z)`, `z*3*sin(z)` and `sin(z)*(3*z)` all give `([z, sin(z)], 3)`.
-    fn split_coefficient(self) -> (Vec<Self>, Complex<T>) {
+    fn split_coefficient(self) -> (Vec<Self>, T) {
         let mut factors = Vec::new();
         Self::collect_mul_terms(self, &mut factors);
 
-        let mut coeff = Complex::one();
+        let mut coeff = T::one();
         let mut key = Vec::new();
         for f in factors {
             match f {
@@ -248,8 +233,6 @@ impl<T: Real> AstNode<T> {
     /// A term that has no like partner is returned unchanged, so the shape of
     /// terms that were not merged does not depend on this function.
     fn combine_like_add_terms(terms: Vec<Self>) -> Vec<Self>
-    where
-        Complex<T>: AddAssign,
     {
         let mut groups: Vec<LikeTermGroup<T>> = Vec::new();
 
@@ -261,12 +244,12 @@ impl<T: Real> AstNode<T> {
                     (key, coeff, Some(original))
                 },
                 // A lone symbolic factor: no splitting and no clone needed.
-                _ => (vec![term], Complex::one(), None),
+                _ => (vec![term], T::one(), None),
             };
 
             match groups.iter_mut().find(|g| Self::same_factors(&g.key, &key)) {
                 Some(g) => {
-                    g.coeff += coeff;
+                    g.coeff = g.coeff.clone() + coeff;
                     g.merged = true;
                 },
                 None => groups.push(LikeTermGroup { key, coeff, original, merged: false }),
@@ -303,11 +286,9 @@ impl<T: Real> AstNode<T> {
 
     /// Rewrites `left - right` as `left + (-1)*right` and re-folds.
     fn fold_sub(span: Span, left: Self, right: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         // `left` and `right` are already simplified: do not simplify them again.
-        let neg = Self::fold_mul(right.span(), Self::Number { value: -Complex::one(), span: right.span() }, right);
+        let neg = Self::fold_mul(right.span(), Self::Number { value: -T::one(), span: right.span() }, right);
         Self::fold_add(span, left, neg)
     }
 
@@ -315,8 +296,6 @@ impl<T: Real> AstNode<T> {
 
     /// `left * right` with flattening, constant-folding, and same-base power combining.
     fn fold_mul(span: Span, left: Self, right: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         // 1. Flatten nested multiplications.
         let mut factors = Vec::new();
@@ -324,11 +303,11 @@ impl<T: Real> AstNode<T> {
         Self::collect_mul_terms(right, &mut factors);
 
         // 2. Pull out numeric constants.
-        let mut const_prod = Complex::one();
+        let mut const_prod = T::one();
         let mut sym_factors = Vec::new();
         for f in factors {
             match f {
-                Self::Number { value: z, .. } => const_prod *= z,
+                Self::Number { value: z, .. } => const_prod = const_prod * z,
                 other => sym_factors.push(other),
             }
         }
@@ -361,10 +340,8 @@ impl<T: Real> AstNode<T> {
 
     /// Combines `x^a * x^b → x^(a+b)`, removes zero-exponent terms.
     fn combine_like_pow_terms(terms: Vec<Self>) -> Vec<Self>
-    where
-        Complex<T>: AddAssign,
     {
-        let mut map: Vec<(Self, Complex<T>)> = Vec::new();
+        let mut map: Vec<(Self, T)> = Vec::new();
 
         for term in terms {
             let (base, exp) = match term {
@@ -374,7 +351,7 @@ impl<T: Real> AstNode<T> {
                     match right {
                         Self::Number { value: e, .. } => (left, e),
                         r => {
-                            (left.pow(r), Complex::one()
+                            (left.pow(r), T::one()
                         )},
                     }
                 }
@@ -382,13 +359,13 @@ impl<T: Real> AstNode<T> {
                     let base = Self::unwrap_rc(args[0].clone());
                     match args[1].as_ref() {
                         Self::Number { value: e, .. } => (base, e.clone()),
-                        _ => (term, Complex::one()),
+                        _ => (term, T::one()),
                     }
                 }
-                other => (other, Complex::one()),
+                other => (other, T::one()),
             };
             match map.iter_mut().find(|(b, _)| b.structurally_eq(&base)) {
-                Some((_, e)) => *e += exp,
+                Some((_, e)) => *e = e.clone() + exp,
                 None         => map.push((base, exp)),
             }
         }
@@ -397,7 +374,7 @@ impl<T: Real> AstNode<T> {
             .filter(|(_, e)| !(*e).is_zero())
             .map(|(base, exp)| {
                 if exp.is_one() { base }
-                else if Self::is_i32_compatible(&exp) { base.powi(exp.re.to_i32()) }
+                else if Self::is_i32_compatible(&exp) { base.powi(exp.re().to_i32()) }
                 else {
                     let span= base.span();
                     base.pow(Self::Number { value: exp, span })
@@ -407,8 +384,6 @@ impl<T: Real> AstNode<T> {
     }
 
     fn chain_mul(factors: Vec<Self>, span: Span) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         match factors.len() {
             0 => Self::one(span),
@@ -421,8 +396,6 @@ impl<T: Real> AstNode<T> {
 
     /// Rewrites `left / right` as `left * right^-1` and re-folds.
     fn fold_div(span: Span, left: Self, right: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         Self::fold_mul(span, left, right.powi(-1).simplify())
     }
@@ -430,8 +403,6 @@ impl<T: Real> AstNode<T> {
     // ── power ────────────────────────────────────────────────────────────────
 
     fn fold_pow(base: Self, exp: Self) -> Self
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let mut base = base.simplify();
         let mut exp  = exp.simplify();
@@ -462,20 +433,20 @@ impl<T: Real> AstNode<T> {
         match (base, exp) {
             (Self::Number { value: b, span: s }, _) if b.is_one() => Self::one(s),
             (Self::Number { value: b, span: s }, Self::Number { value: e, .. })
-                if b.is_zero() && e.re > T::zero()
+                if b.is_zero() && e.re() > T::Real::zero()
                 => Self::zero(s),
             (Self::Number { value: b, span: s }, Self::Number { value: e, .. })
                 =>
             {
                 // Use powi instead of powc to avoid rounding errors.
                 if Self::is_i32_compatible(&e) {
-                    Self::Number { value: b.powi(e.re.to_i32()), span: s }
+                    Self::Number { value: b.powi(e.re().to_i32()), span: s }
                 } else {
                     Self::Number { value: b.powc(e), span: s }
                 }
             },
             (b, Self::Number { value: e, .. }) if Self::is_i32_compatible(&e)
-                => b.powi(e.re.to_i32()),
+                => b.powi(e.re().to_i32()),
             (b, e) => {
                 b.pow(e)
             },
@@ -487,64 +458,24 @@ impl<T: Real> AstNode<T> {
 mod fold_tests {
     use super::*;
     use crate::functions::UserFn;
+    use crate::astnode::core::assert_astnode_eq;
     use approx::assert_abs_diff_eq;
-
-    macro_rules! assert_astnode_eq {
-        ($left:expr, $right:expr) => {{
-            fn inner<T: Real>(left: &AstNode<T>, right: &AstNode<T>) {
-                let epsilon = 1.0e-12;
-                match (left, right) {
-                    (AstNode::Number { value: lv, span: ls }, AstNode::Number { value: rv, span: rs }) => {
-                        assert!((lv.re.clone() - rv.re.clone()).abs() < T::from_f64(epsilon));
-                        assert!((lv.im.clone() - rv.im.clone()).abs() < T::from_f64(epsilon));
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::Argument { index: li, span: ls }, AstNode::Argument { index: ri, span: rs }) => {
-                        assert_eq!(li, ri);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::UnaryOperator { kind: lk, expr: le, span: ls }, AstNode::UnaryOperator { kind: rk, expr: re, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        inner(le, re);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::BinaryOperator { kind: lk, left: ll, right: lr, span: ls },
-                    AstNode::BinaryOperator { kind: rk, left: rl, right: rr, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        inner(ll, rl);
-                        inner(lr, rr);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::FunctionCall { kind: lk, args: la, span: ls },
-                    AstNode::FunctionCall { kind: rk, args: ra, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        assert_eq!(la.len(), ra.len());
-                        for (a, b) in la.iter().zip(ra.iter()) {
-                            inner(a, b);
-                        }
-                        assert_eq!(ls, rs);
-                    }
-                    (l, r) => panic!("AST nodes differ: left = {:?}, right = {:?}", l, r),
-                }
-            }
-            inner(&$left, &$right);
-        }};
-    }
+    use num_complex::Complex;
 
     fn c(re: f64, im: f64) -> Complex<f64> {
-        Complex::new(re, im)
+        Complex { re, im }
     }
 
-    fn x_at(start: usize) -> AstNode<f64> {
+    fn x_at(start: usize) -> AstNode<Complex<f64>> {
         AstNode::Argument { index: 0, span: Span::from(start..start + 1) }
     }
 
-    fn num_at(v: f64, start: usize) -> AstNode<f64> {
-        AstNode::Number { value: Complex::new(v, 0.0), span: Span::from(start..start + 1) }
+    fn num_at(v: f64, start: usize) -> AstNode<Complex<f64>> {
+        AstNode::Number { value: c(v, 0.0), span: Span::from(start..start + 1) }
     }
 
     /// (leading numeric coefficient, number of symbolic factors) of a product chain.
-    fn coeff_and_factors(node: AstNode<f64>) -> (Option<f64>, usize) {
+    fn coeff_and_factors(node: AstNode<Complex<f64>>) -> (Option<f64>, usize) {
         let mut f = Vec::new();
         AstNode::collect_mul_terms(node, &mut f);
         match f.first() {
@@ -555,16 +486,16 @@ mod fold_tests {
 
     #[test]
     fn fold_add_constants() {
-        let left = AstNode::Number { value: Complex::from(2.0), span: Span::from(0..1) };
-        let right = AstNode::Number { value: Complex::from(3.0), span: Span::from(1..2) };
+        let left = AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) };
+        let right = AstNode::Number { value: c(3.0, 0.0), span: Span::from(1..2) };
         let result = AstNode::fold_add(left.span(), left, right);
-        assert_astnode_eq!(result, AstNode::Number { value: Complex::from(5.0), span: Span::from(0..1) });
+        assert_astnode_eq!(result, AstNode::Number { value: c(5.0, 0.0), span: Span::from(0..1) });
     }
 
     #[test]
     fn fold_add_like_terms() {
-        let x1 = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) };
-        let x2 = AstNode::<f64>::Argument { index: 0, span: Span::from(2..3) };
+        let x1 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) };
+        let x2 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(2..3) };
         let result = AstNode::fold_add(Span::from(1..2), x1.clone(), x2.clone());
         match result {
             AstNode::BinaryOperator { kind, left, right, .. } => {
@@ -588,8 +519,8 @@ mod fold_tests {
         let x1 = AstNode::Argument { index: 0, span: Span::from(2..3) };
         let x2 = AstNode::Argument { index: 0, span: Span::from(8..9) };
         let y = AstNode::Argument { index: 1, span: Span::from(12..13)};
-        let term1 = AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(0..1) }.mul(x1.clone());
-        let term2 = AstNode::Number { value: Complex::new(4.0, 0.0), span: Span::from(6..7) }.mul(x2);
+        let term1 = AstNode::Number { value: c(3.0, 0.0), span: Span::from(0..1) }.mul(x1.clone());
+        let term2 = AstNode::Number { value: c(4.0, 0.0), span: Span::from(6..7) }.mul(x2);
         let left = AstNode::fold_add(Span::from(4..5), term1, term2); // 3x + 4x → 7x
         let result = AstNode::fold_add(Span::from(10..11), left, y.clone());
         match result {
@@ -622,7 +553,7 @@ mod fold_tests {
     fn fold_add_removed_same_terms() {
         // x + 2 - x = 2
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
-        let n = AstNode::Number { value: Complex::from(2.0), span: Span::from(2..3) };
+        let n = AstNode::Number { value: c(2.0, 0.0), span: Span::from(2..3) };
         let result = AstNode::fold_sub(
             Span::from(3..4),
             AstNode::fold_add(Span::from(1..2), x.clone(), n.clone()),
@@ -640,14 +571,14 @@ mod fold_tests {
         // -x + x = 0
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
         let result = -x.clone() + x;
-        assert_eq!(result.simplify(), AstNode::<f64>::zero(Span::from(0..1)));
+        assert_eq!(result.simplify(), AstNode::<Complex<f64>>::zero(Span::from(0..1)));
     }
 
     #[test]
     fn fold_add_zero_terms() {
         // x + 0 → x
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
-        let zero = AstNode::Number { value: Complex::from(0.0), span: Span::from(2..3) };
+        let zero = AstNode::Number { value: c(0.0, 0.0), span: Span::from(2..3) };
         let result = AstNode::fold_add(Span::from(1..2), x.clone(), zero);
         assert_astnode_eq!(result, x);
     }
@@ -703,7 +634,7 @@ mod fold_tests {
     #[test]
     fn fold_sub_chain_cancels_terms() {
         // x - y - x → (-1) * y
-        let y = AstNode::<f64>::Argument { index: 1, span: Span::from(4..5) };
+        let y = AstNode::<Complex<f64>>::Argument { index: 1, span: Span::from(4..5) };
         let r = (x_at(0) - y.clone() - x_at(8)).simplify();
         assert!(r.structurally_eq(&(num_at(-1.0, 0) * y)), "{r:?}");
     }
@@ -732,7 +663,7 @@ mod fold_tests {
     fn fold_sub_basic() {
         // x - y → x + (-1) * y
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
-        let y = AstNode::<f64>::Argument { index: 1, span: Span::from(2..3) };
+        let y = AstNode::<Complex<f64>>::Argument { index: 1, span: Span::from(2..3) };
         let result = AstNode::fold_sub(Span::from(1..2), x.clone(), y.clone());
         match result {
             AstNode::BinaryOperator { kind, left, right, .. } => {
@@ -760,8 +691,8 @@ mod fold_tests {
     #[test]
     fn fold_sub_with_constants() {
         // 5 - 3 → 2
-        let left = AstNode::Number { value: Complex::new(5.0, 0.0), span: Span::from(0..1) };
-        let right = AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(4..5) };
+        let left = AstNode::Number { value: c(5.0, 0.0), span: Span::from(0..1) };
+        let right = AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) };
         let result = AstNode::fold_sub(Span::from(2..3), left, right);
         match result {
             AstNode::Number { value, .. } => {
@@ -775,8 +706,8 @@ mod fold_tests {
     fn fold_mul_constant_folding() {
         let expr = AstNode::fold_mul(
             Span::from(2..3),
-            AstNode::Number { value: Complex::from(2.0), span: Span::from(0..1) },
-            AstNode::Number { value: Complex::from(3.0), span: Span::from(4..5) }
+            AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) },
+            AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) }
         );
         match expr {
             AstNode::Number { value, .. } => {
@@ -790,7 +721,7 @@ mod fold_tests {
     fn fold_mul_with_zero() {
         let expr = AstNode::fold_mul(
             Span::from(2..3),
-            AstNode::Number { value: Complex::<f64>::zero(), span: Span::from(0..1) },
+            AstNode::Number { value: c(0.0, 0.0), span: Span::from(0..1) },
             AstNode::Argument { index: 0, span: Span::from(4..5) }
         );
         match expr {
@@ -805,7 +736,7 @@ mod fold_tests {
     fn fold_mul_with_one() {
         let expr = AstNode::fold_mul(
             Span::from(2..3),
-            AstNode::Number { value: Complex::<f64>::one(), span: Span::from(0..1) },
+            AstNode::Number { value: c(1.0, 0.0), span: Span::from(0..1) },
             AstNode::Argument { index: 0, span: Span::from(4..5) }
         );
         assert_astnode_eq!(expr, AstNode::Argument { index: 0, span: Span::from(4..5) });
@@ -815,13 +746,13 @@ mod fold_tests {
     fn fold_div_to_mul_pow_neg1() {
         let expr = AstNode::fold_div(
             Span::from(2..3),
-            AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) },
-            AstNode::<f64>::Argument { index: 1, span: Span::from(4..5) });
+            AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) },
+            AstNode::<Complex<f64>>::Argument { index: 1, span: Span::from(4..5) });
         // should become x * y^-1
-        let expected = AstNode::<f64>::fold_mul(
+        let expected = AstNode::<Complex<f64>>::fold_mul(
             Span::from(2..3),
-            AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) },
-            AstNode::<f64>::Argument { index: 1, span: Span::from(4..5) }.powi(-1));
+            AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) },
+            AstNode::<Complex<f64>>::Argument { index: 1, span: Span::from(4..5) }.powi(-1));
         assert_astnode_eq!(expr, expected);
     }
 
@@ -831,15 +762,15 @@ mod fold_tests {
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
         let expr = AstNode::fold_mul(
             Span::from(10..11),
-            x.clone().pow(AstNode::Number { value: Complex::from(2.0), span: Span::from(4..7) }),
-            x.clone().pow(AstNode::Number { value: Complex::from(3.5), span: Span::from(17..20) })
+            x.clone().pow(AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..7) }),
+            x.clone().pow(AstNode::Number { value: c(3.5, 0.0), span: Span::from(17..20) })
         );
         // x^2 * x^3.5 = x^5.5
-        fn extract_exponent<T: Real>(node: &AstNode<T>) -> Option<T> {
+        fn extract_exponent<T: ComplexNum>(node: &AstNode<T>) -> Option<T::Real> {
             match node {
                 AstNode::FunctionCall { kind, args, .. } if matches!(kind, FunctionKind::Pow | FunctionKind::Powi) => {
                     match args.get(1)?.as_ref() {
-                        AstNode::Number { value, .. } => Some(value.re.clone()),
+                        AstNode::Number { value, .. } => Some(value.re()),
                         _ => None,
                     }
                 }
@@ -860,15 +791,15 @@ mod fold_tests {
         let x = AstNode::Argument { index: 0, span: Span::from(0..1) };
         let expr = AstNode::fold_mul(
             Span::from(10..11),
-            x.clone().pow(AstNode::Number { value: Complex::from(2.0), span: Span::from(4..7) }),
-            x.clone().pow(AstNode::Number { value: Complex::from(3.0), span: Span::from(17..20) })
+            x.clone().pow(AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..7) }),
+            x.clone().pow(AstNode::Number { value: c(3.0, 0.0), span: Span::from(17..20) })
         );
         // x^2 * x^3 = x^5 which may be converted to powi(5)
-        fn extract_exponent<T: Real>(node: &AstNode<T>) -> Option<T> {
+        fn extract_exponent<T: ComplexNum>(node: &AstNode<T>) -> Option<T::Real> {
             match node {
                 AstNode::FunctionCall { kind, args, .. } if matches!(kind, FunctionKind::Pow | FunctionKind::Powi) => {
                     match args.get(1)?.as_ref() {
-                        AstNode::Number { value, .. } => Some(value.re.clone()),
+                        AstNode::Number { value, .. } => Some(value.re()),
                         _ => None,
                     }
                 }
@@ -945,8 +876,8 @@ mod fold_tests {
     #[test]
     fn combine_same_base_ignores_spans() {
         // x * x with different spans -> powi(x, 2)
-        let x1 = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) };
-        let x2 = AstNode::<f64>::Argument { index: 0, span: Span::from(4..5) };
+        let x1 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) };
+        let x2 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(4..5) };
         let expr = AstNode::fold_mul(Span::from(2..3), x1, x2);
         match &expr {
             AstNode::FunctionCall { kind: FunctionKind::Powi, args, .. } => {
@@ -959,8 +890,8 @@ mod fold_tests {
 
     #[test]
     fn exp_times_exp_becomes_powi() {
-        let e1 = AstNode::<f64>::Argument { index: 0, span: Span::from(4..5) }.exp();
-        let e2 = AstNode::<f64>::Argument { index: 0, span: Span::from(12..13) }.exp();
+        let e1 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(4..5) }.exp();
+        let e2 = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(12..13) }.exp();
         let expr = AstNode::fold_mul(Span::from(8..9), e1, e2);
         assert!(matches!(&expr, AstNode::FunctionCall { kind: FunctionKind::Powi, .. }));
     }
@@ -972,9 +903,9 @@ mod fold_tests {
             AstNode::fold_mul(
                 Span::from(4..5),
                 AstNode::Argument { index: 0, span: Span::from(0..1) },
-                AstNode::Number { value: Complex::from(2.0), span: Span::from(6..7) }
+                AstNode::Number { value: c(2.0, 0.0), span: Span::from(6..7) }
             ),
-            AstNode::Number { value: Complex::from(3.0), span: Span::from(12..13) }
+            AstNode::Number { value: c(3.0, 0.0), span: Span::from(12..13) }
         );
         // (x * 2) * 3 => 6 * x. Check structure rather than exact span.
         match expr {
@@ -987,27 +918,27 @@ mod fold_tests {
 
     #[test]
     fn simplify_number() {
-        let node = AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(0..1) };
+        let node = AstNode::Number { value: c(3.0, 0.0), span: Span::from(0..1) };
         assert_astnode_eq!(node.clone().simplify(), node);
     }
 
     #[test]
     fn simplify_unary_operator() {
-        let node = -AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(2..3) };
+        let node = -AstNode::Number { value: c(2.0, 0.0), span: Span::from(2..3) };
         let simplified = node.simplify();
-        assert_astnode_eq!(simplified, AstNode::Number { value: Complex::new(-2.0, 0.0), span: Span::from(2..3) });
+        assert_astnode_eq!(simplified, AstNode::Number { value: c(-2.0, 0.0), span: Span::from(2..3) });
     }
 
     #[test]
     fn simplify_binary_operator_full() {
-        let node = AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(0..1) } + AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(4..5) };
+        let node = AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) } + AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) };
         let simplified = node.simplify();
-        assert_astnode_eq!(simplified, AstNode::Number { value: Complex::new(5.0, 0.0), span: Span::from(0..1) });
+        assert_astnode_eq!(simplified, AstNode::Number { value: c(5.0, 0.0), span: Span::from(0..1) });
     }
 
     #[test]
     fn simplify_binary_operator_partial() {
-        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } + AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(4..5) };
+        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } + AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) };
         let simplified = node.simplify();
         // The structure should remain similar (cannot simplify further)
         match simplified {
@@ -1023,8 +954,8 @@ mod fold_tests {
         // x + 2 + 3 -> x + 5
         let node
             = AstNode::Argument { index: 0, span: Span::from(0..1) }
-            + AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(4..5) }
-            + AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(8..9) };
+            + AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..5) }
+            + AstNode::Number { value: c(3.0, 0.0), span: Span::from(8..9) };
         let simplified = node.simplify();
         // Should be x + 5
         match simplified {
@@ -1035,8 +966,8 @@ mod fold_tests {
         }
 
         // x * 2 * 3 * 4 -> 24 * x
-        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } * AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(4..5) }
-            * AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(8..9) } * AstNode::Number { value: Complex::new(4.0, 0.0), span: Span::from(12..13) };
+        let node = AstNode::Argument { index: 0, span: Span::from(0..1) } * AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..5) }
+            * AstNode::Number { value: c(3.0, 0.0), span: Span::from(8..9) } * AstNode::Number { value: c(4.0, 0.0), span: Span::from(12..13) };
         let simplified = node.simplify();
         // Should be 24 * x
         match simplified {
@@ -1047,7 +978,7 @@ mod fold_tests {
         }
 
         // 2 * x + 3 -> not changed
-        let node = AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(0..1) } * AstNode::Argument { index: 0, span: Span::from(4..5) } + AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(8..9) };
+        let node = AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) } * AstNode::Argument { index: 0, span: Span::from(4..5) } + AstNode::Number { value: c(3.0, 0.0), span: Span::from(8..9) };
         let simplified = node.clone().simplify();
         // Should still be addition
         match simplified {
@@ -1060,18 +991,18 @@ mod fold_tests {
 
     #[test]
     fn simplify_function_call_full() {
-        let node = AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(0..1) }.pow(AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(4..5) });
+        let node = AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) }.pow(AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) });
         let simplified = node.simplify();
-        assert_astnode_eq!(simplified, AstNode::Number { value: Complex::new(8.0, 0.0), span: Span::from(0..1) });
+        assert_astnode_eq!(simplified, AstNode::Number { value: c(8.0, 0.0), span: Span::from(0..1) });
 
-        let node = AstNode::Number { value: Complex::new(2.0, 0.0), span: Span::from(0..1) }.exp();
+        let node = AstNode::Number { value: c(2.0, 0.0), span: Span::from(0..1) }.exp();
         let simplified = node.clone().simplify();
-        assert_astnode_eq!(simplified, AstNode::Number { value: Complex::from(2.0).exp(), span: Span::from(0..1) });
+        assert_astnode_eq!(simplified, AstNode::Number { value: c(2.0, 0.0).exp(), span: Span::from(0..1) });
     }
 
     #[test]
     fn simplify_function_call_partial() {
-        let node = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) }.pow(AstNode::Argument { index: 1, span: Span::from(4..5) }).simplify();
+        let node = AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(0..1) }.pow(AstNode::Argument { index: 1, span: Span::from(4..5) }).simplify();
         assert_astnode_eq!(
             node,
             AstNode::Argument { index: 0, span: Span::from(0..1) }.pow(AstNode::Argument { index: 1, span: Span::from(4..5) })
@@ -1080,7 +1011,7 @@ mod fold_tests {
 
     #[test]
     fn simplify_pow_to_powi() {
-        let node = AstNode::Argument { index: 0, span: Span::from(0..1) }.pow(AstNode::Number { value: Complex::from(3.0), span: Span::from(4..5) }).simplify();
+        let node = AstNode::Argument { index: 0, span: Span::from(0..1) }.pow(AstNode::Number { value: c(3.0, 0.0), span: Span::from(4..5) }).simplify();
         assert_astnode_eq!(node, AstNode::Argument { index: 0, span: Span::from(0..1) }.powi(3));
     }
 
@@ -1130,8 +1061,8 @@ mod fold_tests {
         let node = AstNode::UserFunctionCall {
             func,
             args: vec![
-                Rc::new(AstNode::Number { value: Complex::from(1.0), span: Span::from(0..1) }),
-                Rc::new(AstNode::Number { value: Complex::from(2.0), span: Span::from(4..5) }),
+                Rc::new(AstNode::Number { value: c(1.0, 0.0), span: Span::from(0..1) }),
+                Rc::new(AstNode::Number { value: c(2.0, 0.0), span: Span::from(4..5) }),
             ],
             span: Span::from(0..6),
         }.simplify();
@@ -1149,7 +1080,7 @@ mod fold_tests {
         let node = AstNode::UserFunctionCall {
             func,
             args: vec![
-                Rc::new(AstNode::Number { value: Complex::ONE, span: Span::from(0..1) }),
+                Rc::new(AstNode::Number { value: c(1.0, 0.0), span: Span::from(0..1) }),
                 Rc::new(AstNode::Argument { index: 0, span: Span::from(4..5) }),
             ],
             span: Span::from(0..6),

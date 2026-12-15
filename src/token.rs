@@ -5,10 +5,16 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use num_complex::Complex;
+
+use num_traits::{
+    One,
+    Zero,
+};
 
 use crate::constants::Constants;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+};
 use crate::err::ParseError;
 use crate::functions::{
     FunctionKind,
@@ -32,10 +38,10 @@ pub(crate) type UserFnTable<T> = HashMap<String, UserFn<T>>;
 ///
 /// Tokens are produced from `Lexeme`s and consumed by the AST builder.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Token<T: Real> {
+pub(crate) enum Token<T: ComplexNum> {
     /// Resolved numeric value (literal, constant, or imaginary).
     Number {
-        value: Complex<T>,
+        value: T,
         span: Span,
     },
 
@@ -96,25 +102,21 @@ pub(crate) enum Token<T: Real> {
     },
 }
 
-impl<T: Real> Token<T> {
+impl<T: ComplexNum> Token<T> {
     /// Attempts to parse a string as a real number.
-    fn parse_real(s: &str) -> Option<Complex<T>>
-    where
-        T: FromStr,
+    fn parse_real(s: &str) -> Option<T>
     {
-        s.parse::<T>().ok().map(|v| Complex::new(v, T::zero()))
+        s.parse::<T::Real>().ok().map(|v| T::from(v))
     }
 
     /// Attempts to parse a string as an imaginary number (e.g. `"3i"`, `"i"`).
-    fn parse_imaginary(s: &str) -> Option<Complex<T>>
-    where
-        T: FromStr,
+    fn parse_imaginary(s: &str) -> Option<T>
     {
         let num_part = s.strip_suffix(IMAGINARY_UNIT)?;
         if num_part.is_empty() {
-            return Some(Complex::new(T::zero(), T::one()));
+            return Some(T::from_parts(T::Real::zero(), T::Real::one()));
         }
-        num_part.parse::<T>().ok().map(|v| Complex::new(T::zero(), v))
+        num_part.parse::<T::Real>().ok().map(|v| T::from_parts(T::Real::zero(), v))
     }
 
     /// Classifies a `Lexeme` into a `Token`.
@@ -133,8 +135,6 @@ impl<T: Real> Token<T> {
         constants: &Constants<T>,
         users: &UserFnTable<T>,
     ) -> Result<Self, ParseError>
-    where
-        T: FromStr,
     {
         let text = lexeme.text();
         let span = lexeme.span();
@@ -204,11 +204,12 @@ impl<T: Real> Token<T> {
 #[cfg(test)]
 mod token_tests {
     use super::*;
+    use num_complex::Complex;
 
     #[test]
     fn test_number_token() {
         let lex = Lexeme::new("3.14", 0..4);
-        let constants = Constants::new();
+        let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -221,7 +222,7 @@ mod token_tests {
     #[test]
     fn test_imaginary_number() {
         let lex = Lexeme::new("2i", 0..2);
-        let constants = Constants::new();
+        let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -241,7 +242,7 @@ mod token_tests {
     #[test]
     fn test_constant_token() {
         let lex = Lexeme::new("PI", 0..2);
-        let constants = Constants::default();
+        let constants = Constants::<Complex<f64>>::default();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -254,7 +255,7 @@ mod token_tests {
     #[test]
     fn test_argument_token() {
         let lex = Lexeme::new("arg0", 0..4);
-        let constants = Constants::<f64>::new();
+        let constants = Constants::<Complex<f64>>::new();
         let args = ["arg0"];
         let users = UserFnTable::new();
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -267,7 +268,7 @@ mod token_tests {
     #[test]
     fn test_operator_token() {
         let lex = Lexeme::new("+", 0..1);
-        let constants = Constants::<f64>::new();
+        let constants = Constants::<Complex<f64>>::new();
         let args: [&str; 0] = [];
         let users = UserFnTable::new();
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -280,7 +281,7 @@ mod token_tests {
     #[test]
     fn test_function_token() {
         let lex = Lexeme::new("sin", 0..3);
-        let constants = Constants::<f64>::new();
+        let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
@@ -295,7 +296,7 @@ mod token_tests {
         let lex_l = Lexeme::new("(", 0..1);
         let lex_r = Lexeme::new(")", 0..1);
         let lex_c = Lexeme::new(",", 0..1);
-        let constants = Constants::<f64>::new();
+        let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
 
@@ -307,7 +308,7 @@ mod token_tests {
     #[test]
     fn test_unknown_string() {
         let lex = Lexeme::new("unknown", 0..7);
-        let constants = Constants::<f64>::new();
+        let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let res = Token::try_from(&lex, &args, &constants, &users);

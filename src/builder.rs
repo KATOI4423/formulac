@@ -2,12 +2,6 @@
 //!
 //! This module provides structures and utilities for building function object.
 
-use num_complex::Complex;
-use std::ops::{
-    AddAssign,
-    MulAssign,
-};
-use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::astnode::AstNode;
@@ -16,8 +10,7 @@ use crate::astnode::compile::{
     Program,
 };
 use crate::core::{
-    ComplexMath,
-    Real,
+    ComplexNum,
 };
 use crate::constants::Constants;
 use crate::err::ParseError;
@@ -42,10 +35,10 @@ use crate::token::{
 ///
 /// # Type Parameters
 ///
-/// * `T` - The real scalar type used for the real and imaginary components of
+/// * `T` - The complex scalar type used for the real and imaginary components of
 ///   complex values.
 /// * `N` - The number of named arguments in the formula.
-pub struct Builder<T: Real, const N: usize>
+pub struct Builder<T: ComplexNum, const N: usize>
 {
     formula: String,
     args: [String; N],
@@ -53,7 +46,7 @@ pub struct Builder<T: Real, const N: usize>
     usrs: UserFnTable<T>,
 }
 
-impl<T: Real, const N: usize> Builder<T, N>
+impl<T: ComplexNum, const N: usize> Builder<T, N>
 {
     /// Creates a new `Builder` instance with the given formula and argument names.
     ///
@@ -105,7 +98,7 @@ impl<T: Real, const N: usize> Builder<T, N>
     /// use formulac::builder::Builder;
     /// use num_complex::Complex;
     ///
-    /// let builder = Builder::<f64, _>::new("a + x", ["x"])
+    /// let builder = Builder::<num_complex::Complex<f64>, _>::new("a + x", ["x"])
     ///     .with_constants([
     ///         ("a", Complex::new(1.0, 0.0)),
     ///         ("b", Complex::new(-1.0, 2.5))
@@ -115,7 +108,7 @@ impl<T: Real, const N: usize> Builder<T, N>
     where
         I: IntoIterator<Item = (S, V)>,
         String: From<S>,
-        Complex<T>: From<V>,
+        T: From<V>,
     {
         for (key, value) in constants {
             self.constants.insert(key, value);
@@ -140,9 +133,9 @@ impl<T: Real, const N: usize> Builder<T, N>
     /// use formulac::functions::UserFn;
     /// use num_complex::Complex;
     ///
-    /// let func = UserFn::<f64>::new("double", |[x]| x * Complex::new(2.0, 0.0));
+    /// let func = UserFn::<Complex<f64>>::new("double", |[x]| x * Complex::new(2.0, 0.0));
     ///
-    /// let builder = Builder::<f64, _>::new("double(x)", ["x"])
+    /// let builder = Builder::<Complex<f64>, _>::new("double(x)", ["x"])
     ///     .with_user_functions([func]);
     /// ```
     pub fn with_user_functions<I>(mut self, user_functions: I) -> Self
@@ -156,9 +149,6 @@ impl<T: Real, const N: usize> Builder<T, N>
     }
 
     fn build_tokens(&self) -> Result<Program<T>, ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         let tokens = self.build_astnode()?
             .compile();
@@ -166,9 +156,6 @@ impl<T: Real, const N: usize> Builder<T, N>
     }
 
     fn parse_astnode(&self) -> Result<AstNode<T>, ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         let lexemes = lexer::from(&self.formula);
         let args: Vec<&str> = self.args.iter().map(|arg| arg.as_str()).collect();
@@ -176,9 +163,6 @@ impl<T: Real, const N: usize> Builder<T, N>
     }
 
     pub(crate) fn build_astnode(&self) -> Result<AstNode<T>, ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         Ok(self.parse_astnode()?.simplify())
     }
@@ -201,8 +185,9 @@ impl<T: Real, const N: usize> Builder<T, N>
     /// use formulac::Builder;
     /// use formulac::expr::ExprKind;
     /// use formulac::operators::{BinaryOperatorKind, UnaryOperatorKind};
+    /// use num_complex::Complex;
     ///
-    /// let expr = Builder::<f64, 1>::new("2 - -z", ["z"]).parse().unwrap();
+    /// let expr = Builder::<Complex<f64>, 1>::new("2 - -z", ["z"]).parse().unwrap();
     ///
     /// // 2 - (-z)
     /// let ExprKind::BinaryOperator { kind: BinaryOperatorKind::Sub, right, .. } = expr.kind() else {
@@ -214,9 +199,6 @@ impl<T: Real, const N: usize> Builder<T, N>
     /// ));
     /// ```
     pub fn parse(&self) -> Result<Expr<T, N>, ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         Ok(Expr::new(self.parse_astnode()?, self.args.clone()))
     }
@@ -256,8 +238,7 @@ impl<T: Real, const N: usize> Builder<T, N>
     ///   a reusable compiled structure for efficient repeated evaluation.
     pub fn compile(&self) -> Result<CompiledFormula<T, N>, ParseError>
     where
-        T: FromStr + Send + Sync + 'static,
-        Complex<T>: AddAssign + MulAssign,
+        T: Send + Sync + 'static,
     {
         let program = self.build_tokens()?;
 
@@ -315,8 +296,7 @@ impl<T: Real, const N: usize> Builder<T, N>
         ParseError,
     >
     where
-        T: FromStr + Send + Sync + 'static,
-        Complex<T>: AddAssign + MulAssign,
+        T: Send + Sync + 'static,
     {
         let variable = variable.as_ref();
         let idx = self.get_argument_index(variable)
@@ -377,8 +357,7 @@ impl<T: Real, const N: usize> Builder<T, N>
         Vec<CompiledFormula<T, N>>,
     ), ParseError>
     where
-        T: FromStr + Send + Sync + 'static,
-        Complex<T>: AddAssign + MulAssign,
+        T: Send + Sync + 'static,
     {
         let astnode = self.build_astnode()?;
         let original_program = astnode.clone().compile();
@@ -410,11 +389,11 @@ impl<T: Real, const N: usize> Builder<T, N>
 ///
 /// Create one with [`CompiledFormula::new_scratch`], which sizes it for that formula.
 #[derive(Debug, Clone)]
-pub struct Scratch<T: Real> {
-    stack: Vec<Complex<T>>,
+pub struct Scratch<T: ComplexNum> {
+    stack: Vec<T>,
 }
 
-impl<T: Real> Scratch<T> {
+impl<T: ComplexNum> Scratch<T> {
     /// Creates a scratch buffer with room for `capacity` intermediate values.
     ///
     /// A buffer that is too small is safe: it grows on demand during evaluation.
@@ -448,7 +427,7 @@ impl<T: Real> Scratch<T> {
 /// use formulac::Builder;
 /// use num_complex::Complex;
 ///
-/// let f = Builder::<f64, 1>::new("x * x + 1", ["x"]).compile().unwrap();
+/// let f = Builder::<Complex<f64>, 1>::new("x * x + 1", ["x"]).compile().unwrap();
 ///
 /// std::thread::scope(|s| {
 ///     for t in 0..4 {
@@ -462,11 +441,11 @@ impl<T: Real> Scratch<T> {
 /// });
 /// ```
 #[derive(Debug, Clone)]
-pub struct CompiledFormula<T: Real, const N: usize> {
+pub struct CompiledFormula<T: ComplexNum, const N: usize> {
     program: Arc<Program<T>>,
 }
 
-impl<T: Real, const N: usize> CompiledFormula<T, N> {
+impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     pub(crate) fn from_program(program: Program<T>) -> Self {
         Self {
             program: Arc::new(program),
@@ -502,10 +481,10 @@ impl<T: Real, const N: usize> CompiledFormula<T, N> {
     /// use formulac::Builder;
     /// use num_complex::Complex;
     ///
-    /// let f = Builder::<f64, 1>::new("x * x + 1", ["x"]).compile().unwrap();
+    /// let f = Builder::<Complex<f64>, 1>::new("x * x + 1", ["x"]).compile().unwrap();
     /// assert_eq!(f.eval(&[Complex::new(3.0, 0.0)]), Complex::new(10.0, 0.0));
     /// ```
-    pub fn eval(&self, args: &[Complex<T>; N]) -> Complex<T> {
+    pub fn eval(&self, args: &[T; N]) -> T {
         self.eval_with_scratch(args, &mut Scratch::new(self.program.stack_size()))
     }
 
@@ -537,14 +516,14 @@ impl<T: Real, const N: usize> CompiledFormula<T, N> {
     /// use formulac::Builder;
     /// use num_complex::Complex;
     ///
-    /// let f = Builder::<f64, 1>::new("x * x + 1", ["x"]).compile().unwrap();
+    /// let f = Builder::<Complex<f64>, 1>::new("x * x + 1", ["x"]).compile().unwrap();
     /// let mut scratch = f.new_scratch();
     /// for i in 0..3 {
     ///     let x = Complex::new(i as f64, 0.0);
     ///     assert_eq!(f.eval_with_scratch(&[x], &mut scratch), f.eval(&[x]));
     /// }
     /// ```
-    pub fn eval_with_scratch(&self, args: &[Complex<T>; N], scratch: &mut Scratch<T>) -> Complex<T> {
+    pub fn eval_with_scratch(&self, args: &[T; N], scratch: &mut Scratch<T>) -> T {
         scratch.stack.reserve(self.program.stack_size());
         scratch.stack.clear();
 
@@ -603,12 +582,12 @@ mod compile_test {
     use crate::operators::BinaryOperatorKind;
 
     use super::*;
-    use num_complex::{Complex};
     use approx::assert_abs_diff_eq;
+    use num_complex::Complex;
 
     #[test]
     fn test_constant_number() {
-        let f = Builder::new("42", [])
+        let f = Builder::<Complex<f64>, _>::new("42", [])
             .compile().unwrap();
         let result = f.eval(&[]);
         assert_eq!(result, Complex::new(42.0, 0.0));
@@ -616,7 +595,7 @@ mod compile_test {
 
     #[test]
     fn test_constant_str() {
-        let f = Builder::new("PI", [])
+        let f = Builder::<Complex<f64>, _>::new("PI", [])
             .compile().unwrap();
         let result = f.eval(&[]);
         assert_eq!(result, Complex::from(std::f64::consts::PI));
@@ -654,9 +633,9 @@ mod compile_test {
     #[test]
     fn test_function_requires_parentheses() {
         // Without '(' the function used to swallow the rest of the expression.
-        assert!(Builder::<f64, 1>::new("sin z + 1", ["z"]).compile().is_err());
+        assert!(Builder::<Complex<f64>, 1>::new("sin z + 1", ["z"]).compile().is_err());
 
-        let f = Builder::<f64, 1>::new("sin(z) + 1", ["z"])
+        let f = Builder::<Complex<f64>, 1>::new("sin(z) + 1", ["z"])
             .compile().unwrap();
         let z = Complex::new(1.0, 0.0);
         let result = f.eval(&[z]);
@@ -667,7 +646,7 @@ mod compile_test {
 
     #[test]
     fn test_binary_operator_precedence() {
-        let f = Builder::<f64, _>::new("2 + 3 * 4", [])
+        let f = Builder::<Complex<f64>, _>::new("2 + 3 * 4", [])
             .compile().unwrap();
         let result = f.eval(&[]);
         let expected = Complex::from(2.0 + 3.0 * 4.0);
@@ -693,7 +672,7 @@ mod compile_test {
             .compile().unwrap();
         let x = Complex::new(2.0, 1.0);
         let result = f.eval(&[x]);
-        let expected = 2.0 * x;
+        let expected: Complex<f64> = 2.0 * x;
         assert_abs_diff_eq!(result.re, expected.re, epsilon=1.0e-12);
         assert_abs_diff_eq!(result.im, expected.im, epsilon=1.0e-12);
     }
@@ -704,7 +683,7 @@ mod compile_test {
             .compile().unwrap();
         let x = Complex::new(2.0, 1.0);
         let result = f.eval(&[x]);
-        let expected = 6.0 * x;
+        let expected: Complex<f64> = 6.0 * x;
         assert_abs_diff_eq!(result.re, expected.re, epsilon=1.0e-12);
         assert_abs_diff_eq!(result.im, expected.im, epsilon=1.0e-12);
     }
@@ -746,7 +725,7 @@ mod compile_test {
             .compile()
             .unwrap();
         let result_dx = expr_dx.eval(&[x, y]);
-        let expect_dx = 2.0 * x * y;
+        let expect_dx: Complex<f64> = 2.0 * x * y;
         assert_abs_diff_eq!(result_dx.re, expect_dx.re, epsilon=1.0e-12);
         assert_abs_diff_eq!(result_dx.im, expect_dx.im, epsilon=1.0e-12);
 
@@ -761,7 +740,7 @@ mod compile_test {
 
     #[test]
     fn test_differentiate_undefined() {
-        let func = UserFn::<f64>::new("f", |[x]| x);
+        let func = UserFn::<Complex<f64>>::new("f", |[x]| x);
         assert!(Builder::new("diff(f(x), x)", ["x"]).with_user_functions([func]).compile().is_err());
     }
 
@@ -774,7 +753,7 @@ mod compile_test {
             Builder::new("f(x + a)",  ["x"])
                 .with_constants(constants)
                 .with_user_functions([
-                    UserFn::new("f", |[x]| x.conj()),
+                    UserFn::new("f", |[x]: [Complex<f64>; _]| x.conj()),
                 ])
                 .compile().unwrap()
         };
@@ -808,11 +787,11 @@ mod compile_test {
 
     #[test]
     fn compiled_formula_and_scratch_are_thread_safe() {
-        assert_send_sync::<CompiledFormula<f64, 1>>();
-        assert_send_sync::<Scratch<f64>>();
+        assert_send_sync::<CompiledFormula<Complex<f64>, 1>>();
+        assert_send_sync::<Scratch<Complex<f64>>>();
     }
 
-    fn simulate_max_depth<T: Real>(code: &[Instruction<T>]) -> usize {
+    fn simulate_max_depth<T: ComplexNum>(code: &[Instruction<T>]) -> usize {
         let (mut cur, mut max) = (0usize, 0usize);
         for t in code {
             match t {
@@ -839,7 +818,7 @@ mod compile_test {
                   "diff(x^3 + sin(x*y), x)", "(x+y)*(x-y)*(x+1)*(y+2)",
                   "x^3", "x^3 + y^2 * x", "powi(x, y)", "powi(x + y, 3) * powi(x, y)",
         ] {
-            let p = Builder::<f64, 2>::new(f, ["x", "y"]).build_tokens().unwrap();
+            let p = Builder::<Complex<f64>, 2>::new(f, ["x", "y"]).build_tokens().unwrap();
             assert_eq!(p.stack_size(), simulate_max_depth(p.code()), "formula: {f}");
         }
     }
@@ -857,7 +836,7 @@ mod compile_test {
     #[test]
     fn sin_cos_fusion_matches_separate_evaluation() {
         for formula in ["sin(x) + cos(x)", "cos(x) - sin(x)", "sin(x) * cos(x)", "cos(x) / sin(x)"] {
-            let f = Builder::<f64, 1>::new(formula, ["x"]).compile().unwrap();
+            let f = Builder::<Complex<f64>, 1>::new(formula, ["x"]).compile().unwrap();
             let x = Complex::new(0.7, -0.3);
             let result = f.eval(&[x]);
             let expected = match formula {
@@ -871,7 +850,7 @@ mod compile_test {
         }
     }
 
-    fn count_sin_cos<T: Real>(p: &Program<T>) -> usize {
+    fn count_sin_cos<T: ComplexNum>(p: &Program<T>) -> usize {
         p.code().iter().filter(|i| matches!(i, Instruction::SinCos { .. })).count()
     }
 
@@ -895,7 +874,7 @@ mod compile_test {
             ("sin(x) + cos(x + 1)", 0),
             ("sin(f(x)) + cos(f(x))", 0),
         ] {
-            let program = Builder::<f64, 1>::new(formula, ["x"])
+            let program = Builder::<Complex<f64>, 1>::new(formula, ["x"])
                 .with_constants(trig_consts())
                 .with_user_functions([UserFn::new("f", |[x]| x + Complex::ONE)])
                 .build_tokens()
@@ -919,7 +898,7 @@ mod compile_test {
             ("A*sin(w*x + phy) / (B*cos(w*x + phy))", (a * u.sin()) / (b * u.cos())),
             ("cos(w*x + phy) - x*sin(w*x + phy)", u.cos() - x * u.sin()),
         ] {
-            let f = Builder::<f64, 1>::new(formula, ["x"])
+            let f = Builder::<Complex<f64>, 1>::new(formula, ["x"])
                 .with_constants(consts)
                 .compile()
                 .unwrap();
@@ -931,7 +910,7 @@ mod compile_test {
 
     #[test]
     fn sin_cos_fusion_does_not_merge_user_function_calls() {
-        let f = Builder::<f64, 1>::new("sin(f(x)) + cos(f(x))", ["x"])
+        let f = Builder::<Complex<f64>, 1>::new("sin(f(x)) + cos(f(x))", ["x"])
             .with_user_functions([UserFn::new("f", |[x]| x + Complex::ONE)])
             .compile()
             .unwrap();
@@ -973,7 +952,7 @@ mod compile_test {
 
     #[test]
     fn scratch_is_usable_after_user_fn_panic() {
-        let boom = UserFn::<f64>::new("boom", |[x]| { if x.re > 100.0 { panic!("boom") } x });
+        let boom = UserFn::<Complex<f64>>::new("boom", |[x]| { if x.re > 100.0 { panic!("boom") } x });
         let f = Builder::new("x + boom(x)", ["x"]).with_user_functions([boom]).compile().unwrap();
         let mut s = Scratch::new(0);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -994,14 +973,14 @@ mod compile_test {
             ("x - y - x * y", 2, x - y - x * y),
         ];
         for (formula, subs, expected) in cases {
-            let p = Builder::<f64, 2>::new(formula, ["x", "y"]).build_tokens().unwrap();
+            let p = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]).build_tokens().unwrap();
             let count = p.code().iter()
                 .filter(|i| matches!(i, Instruction::BinaryOperator(BinaryOperatorKind::Sub)))
                 .count();
             assert_eq!(count, subs, "formula: {formula}");
             // No `* -1` must remain.
             assert!(!p.code().iter().any(|i| matches!(i, Instruction::Constant(c) if *c == Complex::new(-1.0, 0.0))));
-            let f = Builder::<f64, 2>::new(formula, ["x", "y"]).compile().unwrap();
+            let f = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"]).compile().unwrap();
             let r = f.eval(&[x, y]);
             assert_abs_diff_eq!(r.re, expected.re, epsilon = 1.0e-12);
             assert_abs_diff_eq!(r.im, expected.im, epsilon = 1.0e-12);
@@ -1013,7 +992,7 @@ mod compile_test {
         let consts: Vec<(String, Complex<f64>)> = (0..=10)
             .map(|k| (format!("a{k}"), Complex::new(1.0 + 0.3 * k as f64, 0.5 - 0.1 * k as f64)))
             .collect();
-        let f = Builder::<f64, 2>::new(formula, ["x", "y"])
+        let f = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"])
             .with_constants(consts)
             .compile()
             .unwrap();
@@ -1048,7 +1027,7 @@ mod compile_test {
     fn horner_dense_polynomial_uses_n_multiplications() {
         let consts: Vec<(String, Complex<f64>)> =
             (0..=5).map(|k| (format!("a{k}"), a(k))).collect();
-        let p = Builder::<f64, 1>::new("a0 + a1*x + a2*x^2 + a3*x^3 + a4*x^4 + a5*x^5", ["x"])
+        let p = Builder::<Complex<f64>, 1>::new("a0 + a1*x + a2*x^2 + a3*x^3 + a4*x^4 + a5*x^5", ["x"])
             .with_constants(consts)
             .build_tokens()
             .unwrap();
@@ -1098,7 +1077,7 @@ mod compile_test {
     #[test]
     fn horner_keeps_stack_size_consistent() {
         for f in ["x^3 + y^2 * x", "a0 + a2*x^2 + a5*x^5", "1 - x + x^2 - x^3"] {
-            let p = Builder::<f64, 2>::new(f, ["x", "y"])
+            let p = Builder::<Complex<f64>, 2>::new(f, ["x", "y"])
                 .with_constants((0..=5).map(|k| (format!("a{k}"), a(k))))
                 .build_tokens().unwrap();
             assert_eq!(p.stack_size(), simulate_max_depth(p.code()), "formula: {f}");
@@ -1115,7 +1094,7 @@ mod compile_test {
 
     #[test]
     fn like_terms_with_several_factors_have_same_length_as_merged_form() {
-        let len = |f: &str| Builder::<f64, 1>::new(f, ["x"]).build_tokens().unwrap().code().len();
+        let len = |f: &str| Builder::<Complex<f64>, 1>::new(f, ["x"]).build_tokens().unwrap().code().len();
         assert_eq!(len("exp(x)*sin(x)*x + 2*exp(x)*sin(x)*x"), len("3*exp(x)*sin(x)*x"));
         assert_eq!(len("x*sin(x) + sin(x)*x"), len("2*x*sin(x)"));
         assert_eq!(len("3*x*sin(x) - 3*x*sin(x)"), len("0"));
@@ -1125,8 +1104,8 @@ mod compile_test {
 #[cfg(test)]
 mod issue_test {
     use super::*;
-    use num_complex::{Complex};
     use approx::assert_abs_diff_eq;
+    use num_complex::Complex;
 
     #[test]
     /// It appears as if parenthesis are not effecting function call precedence in the way

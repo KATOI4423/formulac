@@ -7,14 +7,16 @@
 //! (parsing, simplification, differentiation, compilation) operate on
 //! the types defined here.
 
-use num_complex::Complex;
 use num_traits::{
     One, Zero,
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 use crate::functions::{
     Arity,
     FunctionKind,
@@ -28,10 +30,10 @@ use crate::operators::{
 
 /// Abstract Syntax Tree node representing a mathematical expression.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AstNode<T: Real> {
+pub(crate) enum AstNode<T: ComplexNum> {
     /// Numeric literal.
     Number {
-        value: Complex<T>,
+        value: T,
         span: Span, // the location of value
     },
 
@@ -80,7 +82,7 @@ pub(crate) enum AstNode<T: Real> {
 }
 
 // ─── AstNode builder helpers ─────────────────────────────────────────────────
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     pub(crate) fn span(&self) -> Span
     {
         match self {
@@ -99,15 +101,15 @@ impl<T: Real> AstNode<T> {
         Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone())
     }
 
-    pub(crate) fn is_i32_compatible(z: &Complex<T>) -> bool {
-        z.im.is_zero() && z.re.is_i32_compatible()
+    pub(crate) fn is_i32_compatible(z: &T) -> bool {
+        z.im().is_zero() && z.re().is_i32_compatible()
     }
 
-    pub(crate) fn zero(span: Span) -> Self { Self::Number { value: Complex::zero(), span } }
-    pub(crate) fn one(span: Span)  -> Self { Self::Number { value: Complex::one(), span } }
+    pub(crate) fn zero(span: Span) -> Self { Self::Number { value: T::zero(), span } }
+    pub(crate) fn one(span: Span)  -> Self { Self::Number { value: T::one(), span } }
 
     pub(crate) fn is_neg_one(&self) -> bool {
-        matches!(self, Self::Number { value, .. } if value.im.is_zero() && value.re == -T::one())
+        matches!(self, Self::Number { value, .. } if value.im().is_zero() && value.re() == -T::Real::one())
     }
 
     pub(crate) fn add(self, rhs: Self) -> Self {
@@ -178,7 +180,7 @@ impl<T: Real> AstNode<T> {
             kind: FunctionKind::Powi,
             args: vec![
                 Rc::new(self),
-                Rc::new(Self::Number { value: Complex::from(T::from_f64(n as f64)), span }),
+                Rc::new(Self::Number { value: T::from_parts(T::Real::from_f64(n as f64), T::Real::zero()), span }),
             ],
             span,
         }
@@ -225,7 +227,7 @@ impl<T: Real> AstNode<T> {
 
     /// NaN is the largest value and equal to other NaNs, so this is a total order.
     #[allow(clippy::eq_op)]
-    fn cmp_real(a: &T, b: &T) -> Ordering {
+    fn cmp_real(a: &T::Real, b: &T::Real) -> Ordering {
         a.partial_cmp(b).unwrap_or_else(|| {
             let (an, bn) = (a != a, b != b);
             an.cmp(&bn)
@@ -241,7 +243,7 @@ impl<T: Real> AstNode<T> {
     pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Number { value: a, .. }, Self::Number { value: b, .. })
-                => Self::cmp_real(&a.re, &b.re).then_with(|| Self::cmp_real(&a.im, &b.im)),
+                => Self::cmp_real(&a.re(), &b.re()).then_with(|| Self::cmp_real(&a.im(), &b.im())),
             (Self::Argument { index: a, .. }, Self::Argument { index: b, .. })
                 => a.cmp(b),
             (Self::UnaryOperator { kind: ak, expr: ae, .. }, Self::UnaryOperator { kind: bk, expr: be, .. })
@@ -286,18 +288,65 @@ impl<T: Real> AstNode<T> {
     }
 }
 
-impl<T: Real> std::ops::Add for AstNode<T> { type Output = Self; fn add(self, rhs: Self) -> Self { self.add(rhs) } }
-impl<T: Real> std::ops::Sub for AstNode<T> { type Output = Self; fn sub(self, rhs: Self) -> Self { self.sub(rhs) } }
-impl<T: Real> std::ops::Mul for AstNode<T> { type Output = Self; fn mul(self, rhs: Self) -> Self { self.mul(rhs) } }
-impl<T: Real> std::ops::Div for AstNode<T> { type Output = Self; fn div(self, rhs: Self) -> Self { self.div(rhs) } }
-impl<T: Real> std::ops::BitXor for AstNode<T> { type Output = Self; fn bitxor(self, rhs: Self) -> Self { self.pow(rhs) } }
-impl<T: Real> std::ops::Neg for AstNode<T> { type Output = Self; fn neg(self) -> Self { self.negative() } }
+impl<T: ComplexNum> std::ops::Add for AstNode<T> { type Output = Self; fn add(self, rhs: Self) -> Self { self.add(rhs) } }
+impl<T: ComplexNum> std::ops::Sub for AstNode<T> { type Output = Self; fn sub(self, rhs: Self) -> Self { self.sub(rhs) } }
+impl<T: ComplexNum> std::ops::Mul for AstNode<T> { type Output = Self; fn mul(self, rhs: Self) -> Self { self.mul(rhs) } }
+impl<T: ComplexNum> std::ops::Div for AstNode<T> { type Output = Self; fn div(self, rhs: Self) -> Self { self.div(rhs) } }
+impl<T: ComplexNum> std::ops::BitXor for AstNode<T> { type Output = Self; fn bitxor(self, rhs: Self) -> Self { self.pow(rhs) } }
+impl<T: ComplexNum> std::ops::Neg for AstNode<T> { type Output = Self; fn neg(self) -> Self { self.negative() } }
+
+#[allow(unused)]
+macro_rules! assert_astnode_eq {
+    ($left:expr, $right:expr) => {{
+        fn inner<T: ComplexNum>(left: &AstNode<T>, right: &AstNode<T>) {
+            let epsilon = 1.0e-12;
+            match (left, right) {
+                (AstNode::Number { value: lv, span: ls }, AstNode::Number { value: rv, span: rs }) => {
+                    assert!((lv.re() - rv.re()).abs() < T::Real::from_f64(epsilon));
+                    assert!((lv.im() - rv.im()).abs() < T::Real::from_f64(epsilon));
+                    assert_eq!(ls, rs);
+                }
+                (AstNode::Argument { index: li, span: ls }, AstNode::Argument { index: ri, span: rs }) => {
+                    assert_eq!(li, ri);
+                    assert_eq!(ls, rs);
+                }
+                (AstNode::UnaryOperator { kind: lk, expr: le, span: ls }, AstNode::UnaryOperator { kind: rk, expr: re, span: rs }) => {
+                    assert_eq!(lk, rk);
+                    inner(le, re);
+                    assert_eq!(ls, rs);
+                }
+                (AstNode::BinaryOperator { kind: lk, left: ll, right: lr, span: ls },
+                AstNode::BinaryOperator { kind: rk, left: rl, right: rr, span: rs }) => {
+                    assert_eq!(lk, rk);
+                    inner(ll, rl);
+                    inner(lr, rr);
+                    assert_eq!(ls, rs);
+                }
+                (AstNode::FunctionCall { kind: lk, args: la, span: ls },
+                AstNode::FunctionCall { kind: rk, args: ra, span: rs }) => {
+                    assert_eq!(lk, rk);
+                    assert_eq!(la.len(), ra.len());
+                    for (a, b) in la.iter().zip(ra.iter()) {
+                        inner(a, b);
+                    }
+                    assert_eq!(ls, rs);
+                }
+                (l, r) => panic!("AST nodes differ: left = {:?}, right = {:?}", l, r),
+            }
+        }
+        inner(&$left, &$right);
+    }};
+}
+/// Used only in tests
+#[allow(unused)]
+pub(crate) use assert_astnode_eq;
 
 #[cfg(test)]
 mod structurally_eq_tests {
     use super::*;
+    use num_complex::Complex;
 
-    fn x(span: Span) -> AstNode<f64> { AstNode::Argument { index: 0, span } }
+    fn x(span: Span) -> AstNode<Complex<f64>> { AstNode::Argument { index: 0, span } }
 
     #[test]
     fn ignores_spans() {

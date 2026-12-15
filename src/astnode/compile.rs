@@ -8,10 +8,11 @@
 //! and emits instructions in evaluation order.
 //! The resulting instruction sequence is consumed by the executor in [`builder`].
 
-use num_complex::Complex;
-
 use crate::astnode::AstNode;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 use crate::functions::{
     Arity,
     FunctionKind,
@@ -46,9 +47,9 @@ use crate::operators::{
 /// A valid program leaves exactly one value on the stack, and its maximum
 /// depth equals [`Program::stack_size`].
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Instruction<T: Real> {
+pub(crate) enum Instruction<T: ComplexNum> {
     /// Pushes a clone of a numeric literal.
-    Constant(Complex<T>),
+    Constant(T),
 
     /// Pushes a clone of the evaluation argument at this position.
     ///
@@ -92,7 +93,7 @@ pub(crate) enum Instruction<T: Real> {
     UserFunction(UserFn<T>),
 }
 
-impl<T: Real> Instruction<T> {
+impl<T: ComplexNum> Instruction<T> {
     /// Returns the stack depth after executing this instruction.
     pub(crate) fn stack_size_after(&self, current_stack_size: usize) -> usize {
         match self {
@@ -111,12 +112,12 @@ impl<T: Real> Instruction<T> {
 
 /// Analyzed executable (immutable and shareable)
 #[derive(Debug, Clone)]
-pub(crate) struct Program<T: Real> {
+pub(crate) struct Program<T: ComplexNum> {
     code: Vec<Instruction<T>>,
     stack_size: usize,
 }
 
-impl<T: Real> Program<T> {
+impl<T: ComplexNum> Program<T> {
     pub(crate) fn new(code: Vec<Instruction<T>>) -> Self {
         let stack_size = Self::calc_stack_size(&code);
 
@@ -149,7 +150,7 @@ impl<T: Real> Program<T> {
 
 
 /// An operand of the form `trig(u)`, `c * trig(u)` or `trig(u) * c`, where `trig` is `sin` or `cos`.
-struct TrigTerm<'a, T: Real> {
+struct TrigTerm<'a, T: ComplexNum> {
     /// `FunctionKind::Sin` or `FunctionKind::Cos`.
     kind: FunctionKind,
     /// The shared argument `u`.
@@ -158,7 +159,7 @@ struct TrigTerm<'a, T: Real> {
     coeff: Option<&'a AstNode<T>>,
 }
 
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Compiles the AST into a flat sequence of postfix `Token`s.
     pub(crate) fn compile(self) -> Program<T> {
         let ast = self.horner();
@@ -175,7 +176,7 @@ impl<T: Real> AstNode<T> {
             return None;
         };
         if Self::is_i32_compatible(value) {
-            Some(value.re.to_i32())
+            Some(value.re().to_i32())
         } else {
             None
         }
@@ -219,7 +220,7 @@ impl<T: Real> AstNode<T> {
 
     /// Interprets this node as `trig(u)`, `c * trig(u)` or `trig(u) * c`.
     fn trig_term(&self) -> Option<TrigTerm<'_, T>> {
-        fn bare<T: Real>(node: &AstNode<T>) -> Option<(FunctionKind, &AstNode<T>)> {
+        fn bare<T: ComplexNum>(node: &AstNode<T>) -> Option<(FunctionKind, &AstNode<T>)> {
             match node {
                 AstNode::FunctionCall { kind: kind @ (FunctionKind::Sin | FunctionKind::Cos), args, .. }
                     if args.len() == 1 => Some((*kind, args[0].as_ref())),
@@ -365,16 +366,17 @@ impl<T: Real> AstNode<T> {
 mod stack_size_tests {
     use super::*;
     use crate::operators::{BinaryOperatorKind, UnaryOperatorKind};
+    use num_complex::Complex;
 
-    fn arg() -> Instruction<f64> {
+    fn arg() -> Instruction<Complex<f64>> {
         Instruction::Argument(0)
     }
 
-    fn constant() -> Instruction<f64> {
+    fn constant() -> Instruction<Complex<f64>> {
         Instruction::Constant(Complex::ONE)
     }
 
-    fn assert_stack_size(code: &[Instruction<f64>], expected: usize) {
+    fn assert_stack_size(code: &[Instruction<Complex<f64>>], expected: usize) {
         let prog = Program::new(Vec::from(code));
         assert_eq!(prog.stack_size(), expected);
     }
@@ -535,7 +537,7 @@ mod stack_size_tests {
 
     #[test]
     fn test_stack_size_arg0_userfn() {
-        let func = UserFn::new("f", |[]| { Complex::<f64>::ONE });
+        let func = UserFn::new("f", |[]| { num_complex::Complex::<f64>::ONE });
         // 1 + f()
         assert_stack_size(
             &[
@@ -588,7 +590,7 @@ mod astnode_tests {
 
     #[test]
     fn test_compile_argument() {
-        let ast = AstNode::<f64>::Argument { index: 1, span: Span::from(0..1) };
+        let ast = AstNode::<num_complex::Complex<f64>>::Argument { index: 1, span: Span::from(0..1) };
         let program = ast.compile();
         assert_eq!(program.code, vec![Instruction::Argument(1)]);
         assert_eq!(program.stack_size, 1);
@@ -686,8 +688,8 @@ mod astnode_tests {
 
     #[test]
     fn test_compile_fuses_sin_cos_with_same_argument() {
-        let x1 = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) };
-        let x2 = AstNode::<f64>::Argument { index: 0, span: Span::from(8..9) };
+        let x1 = AstNode::<num_complex::Complex<f64>>::Argument { index: 0, span: Span::from(0..1) };
+        let x2 = AstNode::<num_complex::Complex<f64>>::Argument { index: 0, span: Span::from(8..9) };
         let ast = x1.sin() + x2.cos();
         let program = ast.compile();
         assert_eq!(
@@ -703,8 +705,8 @@ mod astnode_tests {
 
     #[test]
     fn test_compile_fuses_cos_sin_in_operand_order() {
-        let x1 = AstNode::<f64>::Argument { index: 0, span: Span::from(0..1) };
-        let x2 = AstNode::<f64>::Argument { index: 0, span: Span::from(8..9) };
+        let x1 = AstNode::<num_complex::Complex<f64>>::Argument { index: 0, span: Span::from(0..1) };
+        let x2 = AstNode::<num_complex::Complex<f64>>::Argument { index: 0, span: Span::from(8..9) };
         let ast = x1.cos() - x2.sin();
         let program = ast.compile();
         assert_eq!(
@@ -719,15 +721,15 @@ mod astnode_tests {
 
     #[test]
     fn test_instruction_large_enum_variant() {
-        assert!(size_of::<Instruction<f64>>() <= 32);
+        assert!(size_of::<Instruction<num_complex::Complex<f64>>>() <= 32);
     }
 
     // in astnode_tests
-    fn num(v: f64) -> AstNode<f64> {
-        AstNode::Number { value: Complex::new(v, 0.0), span: Span::from(0..1) }
+    fn num(v: f64) -> AstNode<num_complex::Complex<f64>> {
+        AstNode::Number { value: num_complex::Complex::new(v, 0.0), span: Span::from(0..1) }
     }
 
-    fn x_at(start: usize) -> AstNode<f64> {
+    fn x_at(start: usize) -> AstNode<num_complex::Complex<f64>> {
         AstNode::Argument { index: 0, span: Span::from(start..start + 1) }
     }
 

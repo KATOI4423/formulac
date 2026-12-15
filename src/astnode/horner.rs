@@ -14,10 +14,11 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use num_traits::One;
-
 use crate::astnode::AstNode;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 use crate::functions::FunctionKind;
 use crate::lexer::Span;
 use crate::operators::BinaryOperatorKind;
@@ -28,7 +29,7 @@ const MIN_POLY_TERMS: usize = 2;
 /// Minimum highest degree required to apply the transformation.
 const MIN_DEGREE: i32 = 2;
 
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Rewrites every eligible polynomial inside the tree into Horner form.
     pub(crate) fn horner(self) -> Self {
         match self {
@@ -139,7 +140,7 @@ impl<T: Real> AstNode<T> {
                     (Self::Argument { index, .. }, Self::Number { value, .. })
                         if *index == var && Self::is_i32_compatible(value) =>
                     {
-                        let n = value.re.to_i32();
+                        let n = value.re().to_i32();
                         (n >= 1).then_some(n)
                     },
                     _ => None,

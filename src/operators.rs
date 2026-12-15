@@ -3,12 +3,10 @@
 //! This module defines unary and binary operators used in mathematical expressions.
 //! It provides enums for operator kinds, precedence information, and application logic.
 
-use num_complex::Complex;
 use std::str::FromStr;
 
 use crate::core::{
-    ComplexMath,
-    Real,
+    ComplexNum,
 };
 
 /// The identifier used for the differential operator in formulas.
@@ -90,7 +88,8 @@ macro_rules! unary_operator_kind {
 
         impl UnaryOperatorKind {
             /// Applies the unary operator to a complex number.
-            pub(crate) fn apply<T: Real>(&self, x: Complex<T>) -> Complex<T> {
+            pub(crate) fn apply<T: ComplexNum>(&self, x: T) -> T
+            {
                 match self {
                     $( Self::$name => $apply(x), )*
                 }
@@ -119,7 +118,7 @@ unary_operator_kind! {
     /// Unary plus, `+x`.
     Positive => { kind: Plus, apply: |x| x },
     /// Unary minus (negation), `-x`.
-    Negative => { kind: Minus, apply: |x: Complex<_>| -x },
+    Negative => { kind: Minus, apply: |x: T| -x },
 }
 
 #[doc(hidden)]
@@ -166,7 +165,7 @@ macro_rules! binary_operators {
 
             /// Applies the operator to two complex numbers.
             #[inline]
-            pub(crate) fn apply<T: Real>(&self, l: Complex<T>, r: Complex<T>) -> Complex<T> {
+            pub(crate) fn apply<T: ComplexNum>(&self, l: T, r: T) -> T {
                 match self {
                     $(Self::$name => $apply(l, r),)*
                 }
@@ -191,9 +190,9 @@ binary_operators! {
     /// Multiplication, `x * y`.
     Mul => { kind: Mul, precedence: 1, left_assoc: true,  apply: |l, r| l * r },
     /// Division, `x / y`.
-    Div => { kind: Div, precedence: 1, left_assoc: true,  apply: |l, r| l / r },
+    Div => { kind: Div, precedence: 1, left_assoc: true,  apply: |l: T, r: T| l.div(r) },
     /// Exponentiation, `x ^ y` (right-associative).
-    Pow => { kind: Pow, precedence: 2, left_assoc: false, apply: |l: Complex<T>, r: Complex<T>| l.powc(r) },
+    Pow => { kind: Pow, precedence: 2, left_assoc: false, apply: |l: T, r: T| l.powc(r) },
 }
 
 #[cfg(test)]

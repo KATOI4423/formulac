@@ -14,23 +14,22 @@
 //! # Ubuntu/Debian: sudo apt install libgmp-dev libmpfr-dev libmpc-dev
 //! # macOS (Homebrew): brew install gmp mpfr libmpc
 
-// ─────────────────────────────────────────────────────────────────────────────
-// External crate imports
-// ─────────────────────────────────────────────────────────────────────────────
-
-use formulac::{Builder, UserFn};
+use formulac::{
+    Builder,
+    UserFn,
+};
 use num_complex::Complex;
-use num_traits::{Num, One, Zero};
-use rug::{Float, ops::{NegAssign, Pow}};
-use std::ops::{Add, Div, Mul, Neg, Rem, Sub, AddAssign, SubAssign, MulAssign, DivAssign, RemAssign};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ① Wrapper type for rug::Float
-//
-// rug::Float implements Clone but not PartialOrd directly, so we use a thin wrapper
-// to organize the traits.
-// We also need to implement num-traits Num / Zero / One.
-// ─────────────────────────────────────────────────────────────────────────────
+use num_traits::{
+    Num,
+    One,
+    Zero,
+};
+use rug::Float;
+use rug::ops::NegAssign;
+use std::ops::{
+    Add, Div, Mul, Neg, Rem, Sub,
+    AddAssign, SubAssign, MulAssign, DivAssign, RemAssign,
+};
 
 /// Arbitrary-precision floating-point number wrapper.
 ///
@@ -190,11 +189,7 @@ impl RemAssign for MpFloat {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ② Implementation of formulac::core::Real trait
-// ─────────────────────────────────────────────────────────────────────────────
-
-use formulac::core::Real; // Assumes this is public
+use formulac::core::Real;
 
 impl Real for MpFloat {
     // ── Conversions ────────────────────────────────────────────────────────────────
@@ -214,19 +209,6 @@ impl Real for MpFloat {
         let f = self.inner.to_f64();
         f.is_finite() && f.fract() == 0.0
             && f >= i32::MIN as f64 && f <= i32::MAX as f64
-    }
-
-    fn fract(self) -> Self {
-        // rug::Float::fract() は小数部を返す
-        Self { inner: self.inner.fract() }
-    }
-
-    fn trunc(self) -> Self {
-        Self { inner: self.inner.trunc() }
-    }
-
-    fn is_sign_negative(&self) -> bool {
-        self.inner().is_sign_positive()
     }
 
     // ── Mathematical constants ────────────────────────────────────────────────────────────
@@ -282,56 +264,502 @@ impl Real for MpFloat {
         Self { inner: Float::with_val(Self::DEFAULT_PREC, 2.0) / pi.sqrt() }
     }
 
-    // ── Trigonometric functions ────────────────────────────────────────────────────────────
+    // ── Mathematical constants ────────────────────────────────────────────────────────────
+    fn abs(self) -> Self {
+        Self { inner: self.inner.abs() }
+    }
+}
 
-    fn sin(self) -> Self { Self { inner: self.inner.sin() } }
-    fn cos(self) -> Self { Self { inner: self.inner.cos() } }
-    fn tan(self) -> Self { Self { inner: self.inner.tan() } }
-    fn asin(self) -> Self { Self { inner: self.inner.asin() } }
-    fn acos(self) -> Self { Self { inner: self.inner.acos() } }
-    fn atan(self) -> Self { Self { inner: self.inner.atan() } }
-    fn atan2(self, other: Self) -> Self {
-        Self { inner: self.inner.atan2(&other.inner) }
+use formulac::core::ComplexNum;
+
+/// Complex number wrapper for arbitrary-precision floating-point number
+#[derive(Debug, Clone)]
+#[derive(PartialEq)]
+pub struct MpComplex {
+    pub re: MpFloat,
+    pub im: MpFloat,
+}
+
+impl MpComplex {
+    /// Returns the set `(re.sin(), re.cos(), im.sinh(), im.cosh())`
+    fn inner_trignometric(self) -> (MpFloat, MpFloat, MpFloat, MpFloat) {
+        let (sin, cos) = self.re.inner.sin_cos(Float::new(MpFloat::DEFAULT_PREC));
+        let (sinh, cosh) = self.im.inner.sinh_cosh(Float::new(MpFloat::DEFAULT_PREC));
+        (MpFloat { inner: sin }, MpFloat { inner: cos }, MpFloat { inner: sinh }, MpFloat { inner: cosh })
+    }
+
+    /// Computes the inverse hyperbolic sine for the first quadrant.
+    ///
+    /// For moderate inputs, use a cancellation-resistant formula based on
+    /// the distances from z to the branch points ±i.
+    ///
+    /// For large inputs, scale the input by s = max(|x|, |y|) to avoid
+    /// overflow in intermediate calculations. The real part is computed
+    /// without explicitly constructing A = (|z - i| + |z + i|) / 2,
+    /// which may overflow even when the final result is representable.
+    fn asinh_inner(self) -> Self {
+        let (x, y) = (self.re, self.im);
+        let two = MpFloat::from_f64(2.0);
+
+        let scale = if x > y { x.clone() } else { y.clone() };
+
+        if scale > two {
+            // Normalize the input to avoid overflow.
+            //   X = x / s, Y = y / s, t = 1 / s
+            //   where s = max(x, y).
+            let xs = x / scale.clone();
+            let ys = y / scale.clone();
+            let t = MpFloat::one() / scale.clone();
+
+            // Im = arg(z + sqrt(1 + z^2))
+            //
+            // Dividing the argument of sqrt by s gives:
+            //   w = sqrt(t^2 + (X + iY)^2)
+            //   Im = atan2(Y + Im(w), X + Re(w))
+            let im = {
+                let re = (xs.clone() - ys.clone())
+                    * (xs.clone() + ys.clone())
+                    + t.clone() * t.clone();
+
+                let im = two.clone() * xs.clone() * ys.clone();
+                let w = MpComplex { re, im }.sqrt();
+                MpFloat { inner: (ys.clone() + w.im).inner.atan2((xs.clone() + w.re).inner()) }
+            };
+
+            // Re = acosh(A)
+            //
+            // Instead of constructing A = s * A_scaled directly,
+            // compute:
+            //   acosh(A) = ln(A) + ln(1 + sqrt(1 - 1/A^2))
+            //
+            // This avoids overflow when A exceeds the representable range.
+            let re = {
+                let p = xs.inner().clone().hypot((t.clone() - ys.clone()).inner());
+                let q = xs.inner().clone().hypot((t + ys).inner());
+
+                let a_scaled = MpFloat { inner: p + q } * MpFloat::from_f64(0.5);
+
+                // 1 / A = 1 / (s * A_scaled)
+                let inv_a = (MpFloat::one() / scale.clone()) / a_scaled.clone();
+
+                let re = scale.inner.ln()
+                    + a_scaled.inner.ln()
+                    + (MpFloat::one() - inv_a.clone() * inv_a).inner.sqrt().ln_1p();
+                MpFloat { inner: re }
+            };
+
+            return Self { re, im };
+        }
+
+        // Moderate inputs:
+        // Re = acosh(A), computed through m = A - 1 to avoid cancellation
+        // when A is close to 1.
+        //
+        // Im = arg(z + sqrt(1 + z^2))
+        let im = {
+            let s = Self {
+                re: (MpFloat::one() - y.clone()) * (MpFloat::one() + y.clone()) + x.clone() * x.clone(),
+                im: two.clone() * x.clone() * y.clone(),
+            }.sqrt();
+
+            MpFloat { inner: (y.clone() + s.im).inner.atan2((x.clone() + s.re).inner()) }
+        };
+
+        let re = {
+            let d = MpFloat::one() - y.clone();
+            let e = MpFloat::one() + y;
+
+            let p = MpFloat { inner: x.inner().clone().hypot(d.inner()) };
+            let q = MpFloat { inner: x.inner().clone().hypot(e.inner()) };
+
+            if d.inner().is_zero() || d.inner().is_sign_positive() {
+                // m = x^2 * k. Keep x outside of sqrt(m * (m + 2)) so that a tiny x
+                // does not underflow through x^2.
+                let den = p + d;
+                let k1 = if den.is_zero() { MpFloat::zero() } else { MpFloat::one() / den };
+                let k = (k1 + MpFloat::one() / (q + e)) * MpFloat::from_f64(0.5);
+                let m = x.clone() * x.clone() * k.clone();
+                let sq = x * MpFloat { inner: (k * (m.clone() + two)).inner.sqrt() };
+                MpFloat { inner: (m + sq).inner.ln_1p() }
+            } else {
+                let m = (p - d + x.clone() * x.clone() / (q + e)) * MpFloat::from_f64(0.5);
+                MpFloat { inner: m.inner().clone().add((m.clone() * (m + two)).inner.sqrt()).ln_1p() }
+            }
+        };
+
+        Self { re, im }
+    }
+
+    /// Raises `base` to a positive integer power by squaring, without redundant clones.
+    fn powu(mut self, mut exp: u32) -> Self {
+        debug_assert!(exp > 0);
+
+        // Skip the low zero bits so that `result` never starts from 1.
+        while exp & 1 == 0 {
+            self = self.clone() * self;
+            exp >>= 1;
+        }
+        if exp == 1 {
+            return self;
+        }
+        let mut result = self.clone();
+        exp >>= 1;
+        loop {
+            self = self.clone() * self;
+            if exp & 1 == 1 {
+                if exp == 1 {
+                    return result * self; // Last multiplication: no clone needed.
+                }
+                result = result * self.clone();
+            }
+            exp >>= 1;
+        }
+
+    }
+}
+
+impl Neg for MpComplex {
+    type Output = Self;
+    fn neg(self) -> Self::Output {
+        Self { re: -self.re, im: -self.im }
+    }
+}
+impl Add for MpComplex {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self::Output {
+        Self { re: self.re + rhs.re, im: self.im + rhs.im }
+    }
+}
+impl Sub for MpComplex {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self { re: self.re - rhs.re, im: self.im - rhs.im }
+    }
+}
+impl Mul for MpComplex {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self::Output {
+        let re = self.re.clone() * rhs.re.clone() - self.im.clone() * rhs.im.clone();
+        let im = self.re * rhs.im + self.im * rhs.re;
+        Self { re, im }
+    }
+}
+impl From<MpFloat> for MpComplex {
+    fn from(value: MpFloat) -> Self {
+        Self { re: value, im: MpFloat::zero() }
+    }
+}
+impl One for MpComplex {
+    fn one() -> Self {
+        Self { re: MpFloat::one(), im: MpFloat::zero() }
+    }
+    fn is_one(&self) -> bool
+    where
+        Self: PartialEq,
+    {
+        self.re.is_one() && self.im.is_zero()
+    }
+    fn set_one(&mut self) {
+        *self = Self::one();
+    }
+}
+impl Zero for MpComplex {
+    fn zero() -> Self {
+        Self { re: MpFloat::zero(), im: MpFloat::zero() }
+    }
+    fn is_zero(&self) -> bool {
+        self.re.is_zero() && self.im.is_zero()
+    }
+    fn set_zero(&mut self) {
+        *self = Self::zero();
+    }
+}
+
+impl ComplexNum for MpComplex {
+    type Real = MpFloat;
+
+    // ── Basic ------------------------------------------------------------------------------
+    fn re(&self) -> Self::Real { self.re.clone() }
+    fn im(&self) -> Self::Real { self.im.clone() }
+    fn from_parts(re: Self::Real, im: Self::Real) -> Self { Self { re, im } }
+
+    // ── Arithmetic operator ----------------------------------------------------------------
+    fn div(self, rhs: Self) -> Self {
+        let hypot = MpFloat { inner: rhs.re.inner.clone().hypot(rhs.im.inner()) };
+        let re = self.re.clone() * rhs.re.clone() / hypot.clone() + self.im.clone() * rhs.im.clone() / hypot.clone();
+        let im = self.im * rhs.re / hypot.clone() - self.re * rhs.im / hypot;
+        Self { re, im }
+    }
+
+    // ── Trigonometric functions ────────────────────────────────────────────────────────────
+    fn sin(self) -> Self {
+        // sin(a + bi) = sin(a) cosh(b) + i cos(a) cosh(b)
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        Self {
+            re: sin_a * cosh_b,
+            im: cos_a * sinh_b,
+        }
+    }
+    fn cos(self) -> Self {
+        // cos(a + bi) = cos(a) cosh(b) - i sin(a) sinh(b)
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        Self {
+            re: cos_a * cosh_b,
+            im: -(sin_a * sinh_b),
+        }
+    }
+    fn tan(self) -> Self {
+        // tan(z) = -i tanh(iz)
+        let tanh = Self { re: -self.im, im: self.re }.tanh();
+        Self { re: tanh.im, im: -tanh.re }
+    }
+    fn asin(self) -> Self {
+        // Handle the real axis explicitly to preserve signed zero.
+        if self.im.is_zero() {
+            let w = Self { re: MpFloat::zero(), im: self.im.clone().abs() }.asinh();
+            let re = if self.re.inner().is_sign_negative() { -w.im } else { w.im };
+            let im = if self.im.inner().is_sign_negative() { -w.re } else { w.re };
+            return Self { re, im }
+        }
+
+        // asin(z) = -i asinh(i*z)
+        let sinh = Self { re: -self.im, im: self.re}.asinh();
+        Self { re: sinh.im, im: -sinh.re }
+    }
+    fn acos(self) -> Self {
+        // Kahan's formula, free of cancellation and of overflow in z^2:
+        //   Re = 2 atan2(Re sqrt(1 - z), Re sqrt(1 + z))
+        //   Im = asinh(Im(conj(sqrt(1 + z)) * sqrt(1 - z)))
+        let on_real_axis = self.im.is_zero();
+        let im_negative = self.im.inner().is_sign_negative();
+
+        let s1 = (Self::one() - self.clone()).sqrt();
+        let s2 = (Self::one() + self).sqrt();
+
+        let re = MpFloat::from_f64(2.0) * MpFloat { inner: s1.re.inner().clone().atan2(s2.re.inner()) };
+        let im = MpFloat { inner: (s2.re * s1.im - s2.im * s1.re).inner.asinh() };
+
+        // `sqrt` ignores the sign of a zero imaginary part, so on the real axis
+        // the sign of Im is set here. Im(acos(z)) has the opposite sign of Im(z),
+        // which keeps acos(z) = pi/2 - asin(z) on the cuts |x| > 1 (as C99).
+        let im = if on_real_axis {
+            let mag = im.abs();
+            if im_negative { mag } else { -mag }
+        } else {
+            im
+        };
+        Self { re, im }
+
+    }
+    fn atan(self) -> Self {
+        // atan(z) = -i atanh(i*z)
+        let w = Self { re: -self.im, im: self.re }.atanh();
+        Self { re: w.im, im: -w.re }
+
     }
     fn sin_cos(self) -> (Self, Self) {
-        let (s, c) = self.clone().inner.sin_cos(Float::new(self.prec()));
-        (Self { inner: s }, Self { inner: c })
+        // sin(a + bi) = sin(a) cosh(b) + i cos(a) cosh(b)
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        let sin = Self {
+            re: sin_a.clone() * cosh_b.clone(),
+            im: cos_a.clone() * sinh_b.clone(),
+        };
+        // cos(a + bi) = cos(a) cosh(b) - i sin(a) sinh(b)
+        let cos = Self {
+            re: cos_a * cosh_b,
+            im: -(sin_a * sinh_b),
+        };
+        (sin, cos)
     }
 
     // ── Hyperbolic functions ──────────────────────────────────────────────────────────
+    fn sinh(self) -> Self {
+        // sinh(z) = (exp(z) - exp(-z)) / 2 = sinh(x) cos(y) + i cosh(x) sin(y)
+        let w = Self { re: self.im, im: self.re };
+        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trignometric(w);
+        Self {
+            re: sinh_x * cos_y,
+            im: cosh_x * sin_y,
+        }
+    }
+    fn cosh(self) -> Self {
+        // cosh(z) = (exp(z) + exp(-z)) / 2 = cosh(x) cos(y) + i sinh(x) sin(y)
+        let w = Self { re: self.im, im: self.re };
+        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trignometric(w);
+        Self {
+            re: cosh_x * cos_y,
+            im: sinh_x * sin_y,
+        }
+    }
+    fn tanh(self) -> Self {
+        // tanh(x + iy) = { sinh(2x) + i sin(2y) } / { cosh(2x) + cos(2y) }
+        //              ↓ t = exp(-2|x|)
+        //              = { sign(x) (1 - t^2) + i 2t sin(2y) } / { 1 + 2t cos(2y) + t^2 }
+        //              ↓ d = 1 - t = -exp_m1(-2|x|)
+        //              = { sign(x) d * (1 + t) + i 4t sin(y) cos(y) } / { d^2 + 4t cos^2(y) }
+        let (x, y) = (self.re, self.im);
+        let (sin_y, cos_y) = {
+            let (sin, cos) = y.inner().clone().sin_cos(Float::new(MpFloat::DEFAULT_PREC));
+            (MpFloat { inner: sin }, MpFloat { inner: cos })
+        };
 
-    fn sinh(self) -> Self { Self { inner: self.inner.sinh() } }
-    fn cosh(self) -> Self { Self { inner: self.inner.cosh() } }
-    fn tanh(self) -> Self { Self { inner: self.inner.tanh() } }
-    fn asinh(self) -> Self { Self { inner: self.inner.asinh() } }
-    fn acosh(self) -> Self { Self { inner: self.inner.acosh() } }
-    fn atanh(self) -> Self { Self { inner: self.inner.atanh() } }
+        let mx2 = -MpFloat::from_f64(2.0) * x.clone().abs();
+        let t = MpFloat { inner: mx2.inner().clone().exp() };
+        let d = MpFloat { inner: -(mx2.inner().clone().exp_m1()) };
+        let t4 = MpFloat::from_f64(4.0) * t.clone();
+        let denom = d.clone() * d.clone() + t4.clone() * cos_y.clone() * cos_y.clone();
+        let re = {
+            let re = d * (MpFloat::one() + t);
+            if x.inner().is_sign_negative() { -re } else { re }
+        };
+        Self { re: re / denom.clone(), im: t4 * sin_y * cos_y / denom }
+    }
+    fn asinh(self) -> Self {
+        // asinh(-z) = -asinh(z)
+        if self.re.inner().is_sign_negative() {
+            return -((-self).asinh());
+        }
+        // asinh(conj(z)) = conj(asinh(z))
+        if self.im.inner().is_sign_negative() {
+            return (self.conj().asinh()).conj()
+        }
+
+        // Here Re >= 0 && Im >= 0
+        self.asinh_inner()
+    }
+    fn acosh(self) -> Self {
+        // acosh(z) = ln(z + sqrt(z-1) * sqrt(z+1))
+        (self.clone() + (self.clone() - Self::one()).sqrt() * (self + Self::one()).sqrt()).ln()
+    }
+    fn atanh(self) -> Self {
+        // use `atanh(-z) = -atanh(z)` to avoid `ln_p1(x)` for x ~ -1.
+        if self.re.inner().is_sign_negative() {
+            return -((-self).atanh());
+        }
+
+        // Re(atanh(z)) = 1/4 * ln( 1 + 4x / ( (1-x)^2 + y^2 ) )
+        // Im(atanh(z)) = 1/2 * atan2(2y, 1 - x^2 - y^2)
+        let (x, y) = (self.re, self.im);
+
+        let re = {
+            let x1 = MpFloat::one() - x.clone();
+
+            // Scale the denominator to avoid overflow.
+            let scale = {
+                let abs_x1 = x1.clone().abs();
+                let abs_y = y.clone().abs();
+
+                let s = if abs_x1 > abs_y { abs_x1 } else { abs_y };
+                if s.inner().is_sign_positive() { s } else { MpFloat::one() }
+            };
+
+            let xs = x1 / scale.clone();
+            let ys = y.clone() / scale.clone();
+            let denom = xs.clone() * xs + ys.clone() * ys;
+
+            let d = MpFloat::from_f64(4.0) * (x.clone() / scale.clone()) / (scale * denom);
+
+            MpFloat { inner: d.inner.ln_1p() } * MpFloat::from_f64(0.25)
+        };
+
+        let im = {
+            // atan2 does not change when both arguments are divided by the same
+            // positive value. Divide them by s^2 so that neither 2y nor x^2 + y^2
+            // overflows for huge inputs. For |z| <= 1, s = 1 and nothing is rounded.
+            let scale = {
+                let abs_y = y.clone().abs();
+                let s = if x > abs_y { x.clone() } else { abs_y };
+                if s.inner().is_sign_positive() { s } else { MpFloat::one() }
+            };
+            let ys = y / scale.clone();
+
+            let a = MpFloat::from_f64(2.0) * ys.clone() / scale.clone();
+            // (1 - x)(1 + x) avoids cancellation in 1 - x^2 near |x| = 1.
+            let b = ((MpFloat::one() - x.clone()) / scale.clone()) * ((MpFloat::one() + x) / scale)
+                - ys.clone() * ys;
+
+            MpFloat { inner: a.inner.atan2(b.inner()) } * MpFloat::from_f64(0.5)
+        };
+
+        Self { re, im }
+    }
 
     // ── Exponential and logarithmic functions ──────────────────────────────────────────────────────────
+    fn exp(self) -> Self {
+        // exp(a + bi) = exp(a) * (cos(b) + i sin(b))
+        let exp = self.re.inner.exp();
+        let (sin, cos) = self.im.inner.sin_cos(Float::new(MpFloat::DEFAULT_PREC));
 
-    fn exp(self) -> Self { Self { inner: self.inner.exp() } }
-    fn exp_m1(self) -> Self { Self { inner: self.inner.exp_m1() }}
-    fn ln(self)  -> Self { Self { inner: self.inner.ln() } }
-    fn ln_1p(self) -> Self { Self { inner: self.inner.ln_1p() } }
-    fn log10(self) -> Self { Self { inner: self.inner.log10() } }
+        Self {
+            re: MpFloat { inner: exp.clone() * cos },
+            im: MpFloat { inner: exp * sin },
+        }
+    }
+    fn ln(self) -> Self {
+        // ln(z) = ln|z| + i arg(z)
+        let r = self.re.inner().clone().hypot(self.im.inner());
+        let theta = self.im.inner.atan2(self.re.inner());
+
+        Self {
+            re: MpFloat { inner: r.ln() },
+            im: MpFloat { inner: theta },
+        }
+    }
+    fn log10(self) -> Self {
+        let log10_e = MpFloat::log10_e();
+        let ln = self.ln();
+        Self { re: ln.re * log10_e.clone(), im: ln.im * log10_e }
+    }
 
     // ── Other functions ──────────────────────────────────────────────────────────────
+    fn sqrt(self) -> Self {
+        if self.im.is_zero() {
+            if self.re.inner().is_sign_positive() {
+                return Self { re: MpFloat { inner: self.re.inner.sqrt() }, im: MpFloat::zero() };
+            } else if self.re.inner().is_sign_negative() {
+                return Self { re: MpFloat::zero(), im: MpFloat { inner: self.re.inner.sqrt() } };
+            } else if self.is_zero() {
+                return Self::zero();
+            }
+            // Exceptional values (NaN) are handled below.
+        }
 
-    fn sqrt(self) -> Self { Self { inner: self.inner.sqrt() } }
-    fn abs(self)  -> Self { Self { inner: self.inner.abs() } }
-    fn hypot(self, other: Self) -> Self {
-        Self { inner: self.inner.hypot(&other.inner) }
+        //  ________   _____________               _____________
+        // √ a + bi = √ (r + a) / 2   + i sign(b) √ (r - a) / 2
+        let r = MpFloat { inner: self.re.inner().clone().hypot(self.im.inner()) };
+        let half = MpFloat::from_f64(0.5);
+
+        let (re, im) = if self.re.inner().is_sign_positive() {
+            let u = ((r * half.clone()) + self.re * half.clone()).inner.sqrt();
+            (u.clone(), (self.im * half).inner.div(u))
+        } else {
+            let v = ((r * half.clone()) - (self.re * half.clone())).inner.sqrt();
+            let v = if self.im.inner().is_sign_positive() { v } else { -v };
+            ((self.im * half).inner.div(v.clone()), v)
+        };
+
+        Self { re: MpFloat { inner: re }, im: MpFloat { inner: im } }
     }
+    fn abs(self) -> MpFloat { MpFloat { inner: self.re.inner.hypot(self.im.inner()) } }
+    fn conj(self) -> Self { Self { re: self.im, im: self.re } }
 
     // ── Power functions ────────────────────────────────────────────────────────────────
-
-    fn pow(self, rhs: Self) -> Self {
-        // x^y = exp(y * ln(x))
-        Self { inner: (rhs.inner * self.inner.ln()).exp() }
+    fn powc(self, rhs: Self) -> Self {
+        // z ^ w = exp(ln(z) * w)
+        if self.is_zero() && rhs.re.inner().is_sign_positive() {
+            return Self::zero();
+        }
+        (rhs * self.ln()).exp()
     }
     fn powi(self, n: i32) -> Self {
-        let exp = Float::with_val(self.prec(), n as f64);
-        Self { inner: self.inner.pow(&exp) }
+        match n {
+            0 => Self::one(),
+            1 => self,
+            -1 => Self::one().div(self),
+            _ if n > 0 => self.powu(n as u32),
+            _ => Self::one().div(self).powu(n.unsigned_abs()), // Also correct for i32::MIN.
+        }
+
     }
 }
 
@@ -340,16 +768,16 @@ impl Real for MpFloat {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Convert MpFloat Complex to f64 Complex (for comparison)
-fn to_f64(z: &Complex<MpFloat>) -> Complex<f64> {
+fn to_f64(z: &MpComplex) -> Complex<f64> {
     Complex::new(z.re.inner.to_f64(), z.im.inner.to_f64())
 }
 
 /// Generate MpFloat version input values
-fn mp(re: f64, im: f64) -> Complex<MpFloat> {
-    Complex::new(
-        MpFloat::with_prec(MpFloat::DEFAULT_PREC, re),
-        MpFloat::with_prec(MpFloat::DEFAULT_PREC, im),
-    )
+fn mp(re: f64, im: f64) -> MpComplex {
+    MpComplex {
+        re: MpFloat::with_prec(MpFloat::DEFAULT_PREC, re),
+        im: MpFloat::with_prec(MpFloat::DEFAULT_PREC, im),
+    }
 }
 
 /// Check if result is close to expected (epsilon for f64 comparison)
@@ -380,7 +808,7 @@ fn assert_close(result: Complex<f64>, expected: Complex<f64>, eps: f64, label: &
 #[test]
 fn mp_constant_number() {
     // Numeric literals are parsed and evaluated correctly
-    let f = Builder::<MpFloat, 0>::new("42", [])
+    let f = Builder::<MpComplex, 0>::new("42", [])
         .compile()
         .expect("compile failed");
     let result = to_f64(&f.eval(&[]));
@@ -390,7 +818,7 @@ fn mp_constant_number() {
 #[test]
 fn mp_builtin_constant_pi() {
     // Built-in constant PI is calculated with multi-precision
-    let f = Builder::<MpFloat, 0>::new("PI", [])
+    let f = Builder::<MpComplex, 0>::new("PI", [])
         .compile()
         .expect("compile failed");
     let result = to_f64(&f.eval(&[]));
@@ -400,7 +828,7 @@ fn mp_builtin_constant_pi() {
 #[test]
 fn mp_argument_passthrough() {
     // Arguments are passed through unchanged
-    let f = Builder::<MpFloat, 1>::new("x", ["x"])
+    let f = Builder::<MpComplex, 1>::new("x", ["x"])
         .compile()
         .expect("compile failed");
     let result = to_f64(&f.eval(&[mp(3.5, -1.2)]));
@@ -410,7 +838,7 @@ fn mp_argument_passthrough() {
 #[test]
 fn mp_addition() {
     // Addition
-    let f = Builder::<MpFloat, 2>::new("x + y", ["x", "y"])
+    let f = Builder::<MpComplex, 2>::new("x + y", ["x", "y"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(2.0_f64, 1.0);
@@ -422,7 +850,7 @@ fn mp_addition() {
 #[test]
 fn mp_binary_operator_precedence() {
     // Operator precedence: 2 + 3 * 4 = 14
-    let f = Builder::<MpFloat, 0>::new("2 + 3 * 4", [])
+    let f = Builder::<MpComplex, 0>::new("2 + 3 * 4", [])
         .compile()
         .expect("compile failed");
     let result = to_f64(&f.eval(&[]));
@@ -432,7 +860,7 @@ fn mp_binary_operator_precedence() {
 #[test]
 fn mp_sin_function() {
     // sin function
-    let f = Builder::<MpFloat, 1>::new("sin(x)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("sin(x)", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(1.0_f64, 0.5);
@@ -448,7 +876,7 @@ fn mp_sin_function() {
 #[test]
 fn mp_exp_ln_roundtrip() {
     // exp(ln(z)) ≈ z (identity)
-    let f = Builder::<MpFloat, 1>::new("exp(ln(x))", ["x"])
+    let f = Builder::<MpComplex, 1>::new("exp(ln(x))", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(2.5_f64, -1.3);
@@ -459,7 +887,7 @@ fn mp_exp_ln_roundtrip() {
 #[test]
 fn mp_nested_expression() {
     // Nested expression: sin(x + 1)
-    let f = Builder::<MpFloat, 1>::new("sin(x + 1)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("sin(x + 1)", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(0.0_f64, 1.0);
@@ -475,7 +903,7 @@ fn mp_nested_expression() {
 #[test]
 fn mp_power_operator() {
     // Power: x^y
-    let f = Builder::<MpFloat, 2>::new("pow(a, b)", ["a", "b"])
+    let f = Builder::<MpComplex, 2>::new("pow(a, b)", ["a", "b"])
         .compile()
         .expect("compile failed");
     let a = Complex::new(2.0_f64, 0.0);
@@ -487,10 +915,10 @@ fn mp_power_operator() {
 #[test]
 fn mp_user_function() {
     // User-defined function: double(x) = 2 * x
-    let double = UserFn::<MpFloat>::new("double", |[x]| {
-        x * Complex::new(MpFloat::with_prec(MpFloat::DEFAULT_PREC, 2.0), MpFloat::zero())
+    let double = UserFn::<MpComplex>::new("double", |[x]| {
+        x * MpComplex { re: MpFloat::with_prec(MpFloat::DEFAULT_PREC, 2.0), im: MpFloat::zero() }
     });
-    let f = Builder::<MpFloat, 1>::new("double(x)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("double(x)", ["x"])
         .with_user_functions([double])
         .compile()
         .expect("compile failed");
@@ -500,10 +928,10 @@ fn mp_user_function() {
 
 #[test]
 fn mp_ternary_user_function() {
-    let poly = UserFn::<MpFloat>::new("poly", |[x, y, z]|
+    let poly = UserFn::<MpComplex>::new("poly", |[x, y, z]|
         mp(100.0, 0.0) * x + mp(10.0, 0.0) * y + z
     );
-    let f = Builder::<MpFloat, 3>::new("poly(x, y, z)", ["x", "y", "z"])
+    let f = Builder::<MpComplex, 3>::new("poly(x, y, z)", ["x", "y", "z"])
         .with_user_functions([poly])
         .compile()
         .expect("compile failed");
@@ -514,7 +942,7 @@ fn mp_ternary_user_function() {
 #[test]
 fn mp_differentiation_polynomial() {
     // diff(x^2, x) = 2*x
-    let f = Builder::<MpFloat, 1>::new("diff(x^2, x)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("diff(x^2, x)", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(3.0_f64, 0.0);
@@ -525,7 +953,7 @@ fn mp_differentiation_polynomial() {
 #[test]
 fn mp_differentiation_second_order() {
     // diff(x^3, x, 2) = 6*x
-    let f = Builder::<MpFloat, 1>::new("diff(x^3, x, 2)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("diff(x^3, x, 2)", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(2.0_f64, 0.0);
@@ -536,7 +964,7 @@ fn mp_differentiation_second_order() {
 #[test]
 fn mp_differentiation_sin() {
     // diff(sin(x), x) = cos(x)
-    let f = Builder::<MpFloat, 1>::new("diff(sin(x), x)", ["x"])
+    let f = Builder::<MpComplex, 1>::new("diff(sin(x), x)", ["x"])
         .compile()
         .expect("compile failed");
     let x = Complex::new(1.0_f64, 0.0);
@@ -549,14 +977,14 @@ fn mp_differentiation_sin() {
 #[test]
 fn mp_user_fn_with_derivative() {
     // User-defined function f(x) = x^2 and its derivative f'(x) = 2*x
-    let df = UserFn::<MpFloat>::new("df", |[x]| {
-        Complex::new(MpFloat::with_prec(MpFloat::DEFAULT_PREC, 2.0), MpFloat::zero()) * x
+    let df = UserFn::<MpComplex>::new("df", |[x]| {
+        MpComplex { re: MpFloat::with_prec(MpFloat::DEFAULT_PREC, 2.0), im: MpFloat::zero() } * x
     });
-    let func = UserFn::<MpFloat>::new("f", |[x]| x.clone() * x)
+    let func = UserFn::<MpComplex>::new("f", |[x]| x.clone() * x)
         .with_derivative(vec![df])
         .expect("derivative registration failed");
 
-    let expr = Builder::<MpFloat, 1>::new("diff(f(x), x)", ["x"])
+    let expr = Builder::<MpComplex, 1>::new("diff(f(x), x)", ["x"])
         .with_user_functions([func])
         .compile()
         .expect("compile failed");
@@ -570,7 +998,7 @@ fn mp_user_fn_with_derivative() {
 fn mp_with_custom_constant() {
     // Expression with custom constant: a * x + 1
     let a = mp(2.5, 0.0);
-    let f = Builder::<MpFloat, 1>::new("a * x + 1", ["x"])
+    let f = Builder::<MpComplex, 1>::new("a * x + 1", ["x"])
         .with_constants([("a", a.clone())])
         .compile()
         .expect("compile failed");
@@ -583,7 +1011,7 @@ fn mp_with_custom_constant() {
 #[test]
 fn mp_complex_formula() {
     // Practical expression: sin(z) + a * cos(z)
-    let f = Builder::<MpFloat, 1>::new("sin(z) + a * cos(z)", ["z"])
+    let f = Builder::<MpComplex, 1>::new("sin(z) + a * cos(z)", ["z"])
         .with_constants([("a", mp(3.0, 2.0))])
         .compile()
         .expect("compile failed");
@@ -618,13 +1046,13 @@ fn mp_complex_formula() {
 #[test]
 fn mp_precision_demo_exp_pi_minus_pi() {
     // Calculate exp(PI) - PI with MpFloat (256 bits)
-    let f_mp = Builder::<MpFloat, 0>::new("exp(PI) - PI", [])
+    let f_mp = Builder::<MpComplex, 0>::new("exp(PI) - PI", [])
         .compile()
         .expect("compile failed");
     let result_mp = to_f64(&f_mp.eval(&[]));
 
     // Same calculation with f64
-    let f_f64 = Builder::<f64, 0>::new("exp(PI) - PI", [])
+    let f_f64 = Builder::<Complex<f64>, 0>::new("exp(PI) - PI", [])
         .compile()
         .expect("compile failed");
     let result_f64 = f_f64.eval(&[]);
@@ -650,8 +1078,8 @@ fn mp_precision_demo_exp_pi_minus_pi() {
 
 #[test]
 fn mp_undefined_derivative_returns_error() {
-    let func = UserFn::<MpFloat>::new("f", |[x]| x);
-    let result = Builder::<MpFloat, 1>::new("diff(f(x), x)", ["x"])
+    let func = UserFn::<MpComplex>::new("f", |[x]| x);
+    let result = Builder::<MpComplex, 1>::new("diff(f(x), x)", ["x"])
         .with_user_functions([func])
         .compile();
     assert!(result.is_err(), "should fail: derivative not registered");

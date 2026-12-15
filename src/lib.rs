@@ -41,10 +41,10 @@
 //! use formulac::constants::Constants;
 //! use formulac::operators::OperatorKind;
 //! use formulac::functions::FunctionKind;
-//!
+//! use num_complex::Complex;
 //!
 //! // Constants
-//! let constant_names = Constants::<f64>::symbols();
+//! let constant_names = Constants::<Complex<f64>>::symbols();
 //! println!("Constants: {:?}", constant_names);
 //!
 //! // Unary / Binary operators

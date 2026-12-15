@@ -12,17 +12,18 @@
 //! Symbolic differentiation invoked by `diff(...)` is delegated to
 //! [`AstNode::differentiate`], which is implemented separately.
 
-use num_complex::Complex;
-use std::ops::{
-    AddAssign,
-    MulAssign,
-};
 use std::rc::Rc;
-use std::str::FromStr;
+
+use num_traits::{
+    Zero,
+};
 
 use crate::astnode::AstNode;
 use crate::constants::Constants;
-use crate::core::Real;
+use crate::core::{
+    ComplexNum,
+    Real,
+};
 use crate::functions::Arity;
 use crate::err::ParseError;
 use crate::lexer::{
@@ -45,7 +46,7 @@ struct ParenState {
     is_call: bool,
 }
 
-impl<T: Real> AstNode<T> {
+impl<T: ComplexNum> AstNode<T> {
     /// Parses a slice of `Lexeme`s into an AST using a shunting-yard algorithm.
     pub(crate) fn from(
         lexemes:   &[Lexeme],
@@ -53,9 +54,6 @@ impl<T: Real> AstNode<T> {
         constants: &Constants<T>,
         users:     &UserFnTable<T>,
     ) -> Result<Self, ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         let (mut output, mut ops)
             = Self::process_tokens(lexemes, args, constants, users)?;
@@ -70,9 +68,6 @@ impl<T: Real> AstNode<T> {
         constants: &Constants<T>,
         users: &UserFnTable<T>,
     ) -> Result<(Vec<Self>, Vec<Token<T>>), ParseError>
-    where
-        T: FromStr,
-        Complex<T>: AddAssign + MulAssign,
     {
         let mut output: Vec<Self>  = Vec::new();
         let mut ops:    Vec<Token<T>> = Vec::new();
@@ -262,8 +257,6 @@ impl<T: Real> AstNode<T> {
         kind:   OperatorKind,
         span:   Span,
     ) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let oper = BinaryOperatorKind::try_from(kind)
             .map_err(|_| ParseError::InvalidFormula {
@@ -292,8 +285,6 @@ impl<T: Real> AstNode<T> {
         output: &mut Vec<Self>,
         ops:    &mut Vec<Token<T>>,
     ) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         while let Some(token) = ops.pop() {
             match token {
@@ -317,8 +308,6 @@ impl<T: Real> AstNode<T> {
         lex:    &Lexeme,
         arg_count: usize,
     ) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         loop {
             match ops.pop() {
@@ -358,8 +347,6 @@ impl<T: Real> AstNode<T> {
         ops:    &mut Vec<Token<T>>,
         lex:    &Lexeme,
     ) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         loop {
             match ops.last() {
@@ -380,8 +367,6 @@ impl<T: Real> AstNode<T> {
 
     /// Dispatches a single token to the appropriate `apply_*` function.
     fn apply_token(output: &mut Vec<Self>, token: Token<T>) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let span = token.span();
         match token {
@@ -457,10 +442,10 @@ impl<T: Real> AstNode<T> {
             // diff(f, x, n) — explicit order
             3 => match output.pop() {
                 Some(Self::Number { value: z, .. }) => {
-                    if !z.im.is_zero() || !z.re.clone().fract().is_zero() {
+                    if !z.im().is_zero() || !z.re().is_i32_compatible() {
                         return Err(ParseError::InvalidDerivativeOrder { span, order: format!("{:?}", z) });
                     }
-                    let order = z.re.clone().to_i32();
+                    let order = z.re().to_i32();
                     if order > i8::MAX as i32 || order < 1 {
                         return Err(ParseError::InvalidDerivativeOrder { span, order: format!("{:?}", z) });
                     }
@@ -502,8 +487,6 @@ impl<T: Real> AstNode<T> {
     }
 
     fn apply_diff(output: &mut Vec<Self>, span: Span, arg_count: usize) -> Result<(), ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         let (mut expr, var, order) = Self::parse_diff_args(output, span, arg_count)?;
 
@@ -515,8 +498,6 @@ impl<T: Real> AstNode<T> {
     }
 
     fn finalize_parsing(output: &mut Vec<Self>, ops: &mut Vec<Token<T>>) -> Result<Self, ParseError>
-    where
-        Complex<T>: AddAssign + MulAssign,
     {
         // Drain the remaining operator stack.
         Self::flush_all(output, ops)?;
@@ -532,7 +513,6 @@ impl<T: Real> AstNode<T> {
 #[cfg(test)]
 mod astnode_tests {
     use std::collections::HashMap;
-    use num_complex::Complex;
 
     use super::*;
     use crate::lexer;
@@ -540,56 +520,18 @@ mod astnode_tests {
         FunctionKind,
         UserFn,
     };
+    use crate::astnode::core::assert_astnode_eq;
+    use num_complex::Complex;
 
     type UserFnTable<T> = HashMap<String, UserFn<T>>;
 
-    macro_rules! assert_astnode_eq {
-        ($left:expr, $right:expr) => {{
-            fn inner<T: Real>(left: &AstNode<T>, right: &AstNode<T>) {
-                let epsilon = 1.0e-12;
-                match (left, right) {
-                    (AstNode::Number { value: lv, span: ls }, AstNode::Number { value: rv, span: rs }) => {
-                        assert!((lv.re.clone() - rv.re.clone()).abs() < T::from_f64(epsilon));
-                        assert!((lv.im.clone() - rv.im.clone()).abs() < T::from_f64(epsilon));
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::Argument { index: li, span: ls }, AstNode::Argument { index: ri, span: rs }) => {
-                        assert_eq!(li, ri);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::UnaryOperator { kind: lk, expr: le, span: ls }, AstNode::UnaryOperator { kind: rk, expr: re, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        inner(le, re);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::BinaryOperator { kind: lk, left: ll, right: lr, span: ls },
-                    AstNode::BinaryOperator { kind: rk, left: rl, right: rr, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        inner(ll, rl);
-                        inner(lr, rr);
-                        assert_eq!(ls, rs);
-                    }
-                    (AstNode::FunctionCall { kind: lk, args: la, span: ls },
-                    AstNode::FunctionCall { kind: rk, args: ra, span: rs }) => {
-                        assert_eq!(lk, rk);
-                        assert_eq!(la.len(), ra.len());
-                        for (a, b) in la.iter().zip(ra.iter()) {
-                            inner(a, b);
-                        }
-                        assert_eq!(ls, rs);
-                    }
-                    (l, r) => panic!("AST nodes differ: left = {:?}, right = {:?}", l, r),
-                }
-            }
-            inner(&$left, &$right);
-        }};
-    }
+    fn c(v: f64) -> Complex<f64> { Complex { re: v, im: 0.0 } }
 
     #[test]
     fn single_number_astnode() {
         let lexemes = lexer::from("42");
         let ast = AstNode::from(&lexemes, &[], &Constants::new(), &UserFnTable::new()).unwrap();
-        assert_astnode_eq!(ast, AstNode::Number { value: Complex::new(42.0, 0.0), span: Span::from(0..2) })
+        assert_astnode_eq!(ast, AstNode::Number { value: c(42.0), span: Span::from(0..2) })
     }
 
     #[test]
@@ -598,7 +540,7 @@ mod astnode_tests {
         let ast = AstNode::from(&lexemes, &[], &Constants::new(), &UserFnTable::new()).unwrap();
         assert_astnode_eq!(ast, AstNode::UnaryOperator {
             kind: UnaryOperatorKind::Negative,
-            expr: Rc::new(AstNode::Number { value: Complex::new(3.0, 0.0), span: Span::from(2..3) }),
+            expr: Rc::new(AstNode::Number { value: c(3.0), span: Span::from(2..3) }),
             span: Span::from(0..1),
         });
     }
@@ -610,11 +552,11 @@ mod astnode_tests {
         // expected: (2 + (3 * 4))
         assert_astnode_eq!(ast, AstNode::BinaryOperator {
             kind: BinaryOperatorKind::Add,
-            left: Rc::new(AstNode::Number { value: Complex::from(2.0), span: Span::from(0..1) }),
+            left: Rc::new(AstNode::Number { value: c(2.0), span: Span::from(0..1) }),
             right: Rc::new(AstNode::BinaryOperator {
                 kind: BinaryOperatorKind::Mul,
-                left: Rc::new(AstNode::Number { value: Complex::from(3.0), span: Span::from(4..5) }),
-                right: Rc::new(AstNode::Number { value: Complex::from(4.0), span: Span::from(8..9) }),
+                left: Rc::new(AstNode::Number { value: c(3.0), span: Span::from(4..5) }),
+                right: Rc::new(AstNode::Number { value: c(4.0), span: Span::from(8..9) }),
                 span: Span::from(6..7)
             }),
             span: Span::from(2..3)
@@ -629,7 +571,7 @@ mod astnode_tests {
         match ast {
             AstNode::BinaryOperator { kind, left, right, .. } => {
                 assert_eq!(kind, BinaryOperatorKind::Mul);
-                assert_eq!(*right, AstNode::Number { value: Complex::new(4.0, 0.0), span: Span::from(12..13) });
+                assert_eq!(*right, AstNode::Number { value: c(4.0), span: Span::from(12..13) });
                 match *left {
                     AstNode::BinaryOperator { kind, .. } => assert_eq!(kind, BinaryOperatorKind::Add),
                     _ => panic!("Expected Add inside parentheses"),
@@ -645,7 +587,7 @@ mod astnode_tests {
         let ast = AstNode::from(&lexemes, &[], &Constants::new(), &UserFnTable::new()).unwrap();
         assert_astnode_eq!(ast, AstNode::FunctionCall {
             kind: FunctionKind::Sin,
-            args: vec![Rc::new(AstNode::Number { value: Complex::from(0.0), span: Span::from(6..7) })],
+            args: vec![Rc::new(AstNode::Number { value: c(0.0), span: Span::from(6..7) })],
             span: Span::from(0..3),
         });
     }
@@ -657,8 +599,8 @@ mod astnode_tests {
         assert_astnode_eq!(ast, AstNode::FunctionCall {
             kind: FunctionKind::Pow,
             args: vec![
-                Rc::new(AstNode::Number { value: Complex::from(2.0), span: Span::from(6..7) }),
-                Rc::new(AstNode::Number { value: Complex::from(3.0), span: Span::from(10..11) }),
+                Rc::new(AstNode::Number { value: c(2.0), span: Span::from(6..7) }),
+                Rc::new(AstNode::Number { value: c(3.0), span: Span::from(10..11) }),
             ],
             span: Span::from(0..3),
         });
@@ -673,7 +615,7 @@ mod astnode_tests {
                     args: vec![Rc::new(AstNode::Argument { index: 0, span: Span::from(10..11) })],
                     span: Span::from(6..9),
                 }),
-                Rc::new(AstNode::Number { value: Complex::from(3.0), span: Span::from(15..16) }),
+                Rc::new(AstNode::Number { value: c(3.0), span: Span::from(15..16) }),
             ],
             span: Span::from(0..3),
         });
@@ -689,7 +631,7 @@ mod astnode_tests {
     #[test]
     fn unknown_token_astnode_error() {
         let lexemes = lexer::from("@");
-        let res = AstNode::from(&lexemes, &[], &Constants::<f64>::new(), &UserFnTable::new());
+        let res = AstNode::from(&lexemes, &[], &Constants::<Complex<f64>>::new(), &UserFnTable::new());
         assert!(res.is_err());
     }
 
@@ -719,7 +661,7 @@ mod astnode_tests {
             let result = AstNode::from(
                 &lexemes,
                 &["z"],
-                &Constants::<f64>::new(),
+                &Constants::<Complex<f64>>::new(),
                 &UserFnTable::new(),
             );
             assert!(result.is_ok(), "{formula}: {:?}", result.err());
@@ -730,7 +672,7 @@ mod astnode_tests {
             let result = AstNode::from(
                 &lexemes,
                 &["z"],
-                &Constants::<f64>::new(),
+                &Constants::<Complex<f64>>::new(),
                 &UserFnTable::new(),
             );
             assert!(result.is_err(), "{formula} should fail");
@@ -780,7 +722,7 @@ mod astnode_tests {
             let result = AstNode::from(
                 &lexemes,
                 &["z"],
-                &Constants::<f64>::new(),
+                &Constants::<Complex<f64>>::new(),
                 &UserFnTable::new(),
             );
             assert!(result.is_ok(), "{formula}: {:?}", result.err());
@@ -791,7 +733,7 @@ mod astnode_tests {
             let result = AstNode::from(
                 &lexemes,
                 &["z"],
-                &Constants::<f64>::new(),
+                &Constants::<Complex<f64>>::new(),
                 &UserFnTable::new(),
             );
             assert!(result.is_err(), "{formula} should fail");
@@ -803,7 +745,7 @@ mod astnode_tests {
         // `diff(z^2, z 2)` must not be taken as `diff(z^2, z, 2)`.
         // The error points at the value that follows another value without ','.
         let lexemes = lexer::from("diff(z^2, z 2)");
-        let result = AstNode::from(&lexemes, &["z"], &Constants::<f64>::new(), &UserFnTable::new());
+        let result = AstNode::from(&lexemes, &["z"], &Constants::<Complex<f64>>::new(), &UserFnTable::new());
         assert!(
             matches!(result, Err(ParseError::InvalidFormula { span, .. }) if span == Span::from(12..13)),
             "{:?}", result,
@@ -826,13 +768,13 @@ mod astnode_tests {
         ];
         for formula in invalid {
             let lexemes = lexer::from(formula);
-            let result = AstNode::from(&lexemes, &["z"], &Constants::<f64>::new(), &UserFnTable::new());
+            let result = AstNode::from(&lexemes, &["z"], &Constants::<Complex<f64>>::new(), &UserFnTable::new());
             assert!(result.is_err(), "{formula} should fail: {:?}", result);
         }
     }
 
     /// User functions for the call tests: `f` takes one argument, `g` none.
-    fn test_users() -> UserFnTable<f64> {
+    fn test_users() -> UserFnTable<Complex<f64>> {
         let mut users = UserFnTable::new();
         users.insert("f".to_string(), UserFn::new("f", |[x]: [Complex<f64>; 1]| x * x));
         users.insert("g".to_string(), UserFn::new("g", |[]: [Complex<f64>; 0]| Complex::ONE));
@@ -896,7 +838,7 @@ mod astnode_tests {
         let users = test_users();
         let parse = |formula: &str| {
             let lexemes = lexer::from(formula);
-            AstNode::from(&lexemes, &["z"], &Constants::<f64>::new(), &users)
+            AstNode::from(&lexemes, &["z"], &Constants::<Complex<f64>>::new(), &users)
         };
 
         for formula in valid {
@@ -927,7 +869,7 @@ mod astnode_tests {
         let users = test_users();
         let parse = |formula: &str| {
             let lexemes = lexer::from(formula);
-            AstNode::from(&lexemes, &["z"], &Constants::<f64>::new(), &users)
+            AstNode::from(&lexemes, &["z"], &Constants::<Complex<f64>>::new(), &users)
         };
 
         let result = parse("sin z");
@@ -960,12 +902,12 @@ mod astnode_tests {
     fn test_diff_arg_count() {
         let span = Span::from(0..1);
         let var = AstNode::Argument { index: 0, span };
-        let ast: AstNode<f64> = AstNode::FunctionCall {
+        let ast: AstNode<Complex<f64>> = AstNode::FunctionCall {
             kind: FunctionKind::Sin,
             args: vec![Rc::new(var.clone())],
             span,
         };
-        let order = AstNode::Number { value: Complex::new(2.0, 0.0), span };
+        let order = AstNode::Number { value: c(2.0), span };
 
         // diff(f, x): order defaults to 1
         let mut output = vec![ast.clone(), var.clone()];
@@ -994,7 +936,7 @@ mod astnode_tests {
     fn test_diff_order_range() {
         let span = Span::from(0..1);
         let var = AstNode::Argument { index: 0, span };
-        let ast: AstNode<f64> = AstNode::FunctionCall {
+        let ast: AstNode<Complex<f64>> = AstNode::FunctionCall {
             kind: FunctionKind::Sin,
             args: vec![Rc::new(var.clone())],
             span,
@@ -1004,7 +946,7 @@ mod astnode_tests {
             let mut output = vec![
                 ast.clone(),
                 var.clone(),
-                AstNode::Number { value: Complex::new(n as f64, 0.0), span },
+                AstNode::Number { value: c(n as f64), span },
             ];
             assert!(AstNode::parse_diff_args(&mut output, span, 3).is_ok(), "diff({n}) is Err");
         }
@@ -1012,7 +954,7 @@ mod astnode_tests {
             let mut output = vec![
                 ast.clone(),
                 var.clone(),
-                AstNode::Number { value: Complex::new(n as f64, 0.0), span },
+                AstNode::Number { value: c(n as f64), span },
             ];
             assert!(AstNode::parse_diff_args(&mut output, span, 3).is_err(), "diff({n}) is NOT Err");
         }
@@ -1026,19 +968,19 @@ mod astnode_tests {
             // index, expected
             (
                 1,
-                AstNode::Number { value: Complex::new(3.0, 0.0), span } * AstNode::Argument { index: 0, span }.powi(2),
+                AstNode::Number { value: c(3.0), span } * AstNode::Argument { index: 0, span }.powi(2),
             ),
             (
                 2,
-                AstNode::Number { value: Complex::new(6.0, 0.0), span } * AstNode::Argument { index: 0, span },
+                AstNode::Number { value: c(6.0), span } * AstNode::Argument { index: 0, span },
             ),
             (
                 3,
-                AstNode::Number { value: Complex::new(6.0, 0.0), span },
+                AstNode::Number { value: c(6.0), span },
             ),
             (
                 4,
-                AstNode::Number { value: Complex::ZERO, span },
+                AstNode::Number { value: c(0.0), span },
             ),
         ];
 
@@ -1066,7 +1008,7 @@ mod astnode_tests {
             span: Span::from(5..8),
         };
         let z = AstNode::Argument { index: 0, span: Span::from(12..13) };
-        let order = AstNode::Number { value: Complex::new(i8::MAX as f64, 0.0), span: Span::from(14..17) };
+        let order = AstNode::Number { value: c(i8::MAX as f64), span: Span::from(14..17) };
 
         let mut stack = vec![exp.clone(), z.clone(), order];
         AstNode::apply_diff(&mut stack, Span::from(0..4), 3).unwrap();
