@@ -155,6 +155,7 @@ impl<'a> Lexeme<'a> {
     /// Parses a numeric literal starting at `start_idx`.
     ///
     /// Supports integers, decimals, scientific notation, and the imaginary unit.
+    /// Not support inf / NaN.
     ///
     /// # Returns
     ///
@@ -166,8 +167,17 @@ impl<'a> Lexeme<'a> {
         while let Some(&(_, ch)) = parser.chars.peek() {
             let accept = match ch {
                 d if d.is_ascii_digit() || d == '.' => true,
-                'e' | 'E' if !seen_e => { seen_e = true; true },
-                '+' | '-' if seen_e => true,
+                'e' | 'E' if !seen_e => {
+                    seen_e = true;
+                    if let Some((_, next)) = parser.chars.clone().nth(1)
+                        && matches!(next, '+' | '-')
+                    {
+                        // consume the exponent marker.
+                        parser.chars.next().unwrap();
+                        size += ch.len_utf8();
+                    }
+                    true
+                },
                 IMAGINARY_UNIT => {
                     // imaginary unit meens the end of number token
                     let (_, ch) = parser.chars.next().unwrap();
@@ -260,6 +270,13 @@ mod tests {
         assert_eq!(lex_texts("5.0e+2"), vec!["5.0e+2"]);
         // Mixed with identifiers
         assert_eq!(lex_texts("x1 2.0"), vec!["x1", "2.0"]);
+        assert_eq!(lex_texts("1e5-2"), vec!["1e5", "-", "2"]);
+        assert_eq!(lex_texts("1e5+2"), vec!["1e5", "+", "2"]);
+        assert_eq!(lex_texts("1e-5+2"), vec!["1e-5", "+", "2"]);
+        assert_eq!(lex_texts("1e+5-2"), vec!["1e+5", "-", "2"]);
+        assert_eq!(lex_texts("2e5^3"), vec!["2e5", "^", "3"]);
+        assert_eq!(lex_texts("2e--2"), vec!["2e-", "-", "2"]);
+        assert_eq!(lex_texts("1e"), vec!["1e"]);
     }
 
     #[test]
