@@ -67,6 +67,14 @@ impl std::fmt::Display for Span {
     }
 }
 
+type CharIter<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+#[derive(Debug, Clone)]
+struct LexemeParser<'a> {
+    pub(crate) input: &'a str,
+    pub(crate) chars: CharIter<'a>,
+}
+
 /// Represents a single lexeme etracted from the input string.
 ///
 /// A `Lexeme` stores a text slice and its span (start..end indices) within
@@ -100,6 +108,85 @@ impl<'a> Lexeme<'a> {
     pub(crate) fn span(&self) -> Span {
         self.span
     }
+
+    // Create a new `Lexeme` from `LexemeParser`
+    fn from(parser: &mut LexemeParser<'a>) -> Option<Self> {
+        while parser.chars.next_if(|&(_, ch)| ch.is_whitespace()).is_some() {
+            continue;
+        }
+
+        let &(start_idx, ch) = parser.chars.peek()?;
+
+        let size = Self::parse_lexeme_size(&ch, parser);
+        let range = start_idx..(start_idx + size);
+
+        Some(Self::new(&parser.input[range.clone()], range))
+    }
+
+    fn parse_lexeme_size(start: &char, parser: &mut LexemeParser<'a>) -> usize {
+        match start {
+            '0'..='9' | '.' => Self::parse_number(parser),
+            'a'..='z' | 'A'..='Z' | '_' => Self::parse_ident(parser),
+            _ => parser.chars.next().unwrap().1.len_utf8(),
+        }
+    }
+
+    /// Parses an identifier starting at `start_idx`.
+    ///
+    /// An identifier is a sequence of alphanumeric characters or underscores.
+    ///
+    /// # Returns
+    ///
+    /// The size of the identifier.
+    fn parse_ident(parser: &mut LexemeParser<'a>) -> usize
+    {
+        let mut size = 0;
+        while let Some(&(_, ch)) = parser.chars.peek() {
+            if ch.is_alphanumeric() || ch == '_' {
+                let (_, ch) = parser.chars.next().unwrap();
+                size += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        size
+    }
+
+    /// Parses a numeric literal starting at `start_idx`.
+    ///
+    /// Supports integers, decimals, scientific notation, and the imaginary unit.
+    ///
+    /// # Returns
+    ///
+    /// The size of the numeric literal.
+    fn parse_number(parser: &mut LexemeParser<'a>) -> usize {
+        let mut size = 0;
+        let mut seen_e = false;
+
+        while let Some(&(_, ch)) = parser.chars.peek() {
+            let accept = match ch {
+                d if d.is_ascii_digit() || d == '.' => true,
+                'e' | 'E' if !seen_e => { seen_e = true; true },
+                '+' | '-' if seen_e => true,
+                IMAGINARY_UNIT => {
+                    // imaginary unit meens the end of number token
+                    let (_, ch) = parser.chars.next().unwrap();
+                    size += ch.len_utf8();
+                    break;
+                },
+                _ => false,
+            };
+
+            if accept {
+                let (_, ch) = parser.chars.next().unwrap();
+                size += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+
+        size
+    }
 }
 
 impl<'a> std::fmt::Display for Lexeme<'a>
@@ -112,77 +199,6 @@ impl<'a> std::fmt::Display for Lexeme<'a>
 /// Type alias for a collection of lexemes.
 pub(crate) type Lexemes<'a> = Vec<Lexeme<'a>>;
 
-type CharIter<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
-
-/// Parses an identifier starting at `start_idx`.
-///
-/// An identifier is a sequence of alphanumeric characters or underscores.
-///
-/// # Arguments
-///
-/// * `start_idx` - The starting index of the identifier.
-/// * `chars` - The iterator over character indices, peekable.
-///
-/// # Returns
-///
-/// The ending index of the identifier.
-fn parse_ident(start_idx: usize, chars: &mut CharIter) -> usize
-{
-    let mut end = start_idx + 1;
-    while let Some(&(_, ch)) = chars.peek() {
-        if ch.is_alphanumeric() || ch == '_' {
-            let (idx, ch) = chars.next().unwrap();
-            end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    end
-}
-
-/// Parses a numeric literal starting at `start_idx`.
-///
-/// Supports integers, decimals, scientific notation, and the imaginary unit.
-///
-/// # Arguments
-///
-/// * `start_idx` - The starting index of the identifier.
-/// * `chars` - The iterator over character indices, peekable.
-///
-/// # Returns
-///
-/// The ending index of the numeric literal.
-fn parse_number(start_idx: usize, chars: &mut CharIter) -> usize
-{
-    let mut end = start_idx + 1;
-    let mut seen_e = false;
-
-    while let Some(&(_, ch)) = chars.peek() {
-        let accept = match ch {
-            d if d.is_ascii_digit() || d == '.' => true,
-            'e' | 'E' if !seen_e => { seen_e = true; true },
-            '+' | '-' if seen_e => true,
-            IMAGINARY_UNIT => {
-                // imaginary unit meens the end of number token
-                let (idx, ch) = chars.next().unwrap();
-                end = idx + ch.len_utf8();
-                break;
-            },
-            _ => false,
-        };
-
-        if accept {
-            let (idx, ch) = chars.next().unwrap();
-            end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    end
-}
-
 /// Splits the input string into a sequence of `Lexeme`s.
 ///
 /// # Arguments
@@ -194,22 +210,12 @@ fn parse_number(start_idx: usize, chars: &mut CharIter) -> usize
 /// A `VecDeque` of lexemes representing identifiers, numbers, and single-character tokens..
 pub(crate) fn from<'a>(input: &'a str) -> Lexemes<'a> {
     let mut lexemes = Lexemes::default();
-    let mut chars = input.char_indices().peekable();
-
-    while let Some((start_idx, ch)) = chars.next() {
-        if ch.is_whitespace() {
-            continue;
-        }
-
-        let end_idx = match ch {
-            '0'..='9' | '.' => parse_number(start_idx, &mut chars),
-            'a'..='z' | 'A'..='Z' | '_' => parse_ident(start_idx, &mut chars),
-            _ => start_idx + ch.len_utf8(),
-        };
-
-        if start_idx < end_idx {
-            lexemes.push(Lexeme::new(&input[start_idx..end_idx], start_idx..end_idx));
-        }
+    let mut parser = LexemeParser {
+        input,
+        chars: input.char_indices().peekable(),
+    };
+    while let Some(lexeme) = Lexeme::from(&mut parser) {
+        lexemes.push(lexeme);
     }
 
     lexemes
