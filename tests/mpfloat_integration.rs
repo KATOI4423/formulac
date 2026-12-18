@@ -20,7 +20,6 @@ use formulac::{
 };
 use num_complex::Complex;
 use num_traits::{
-    Num,
     One,
     Zero,
 };
@@ -28,7 +27,6 @@ use rug::Float;
 use rug::ops::NegAssign;
 use std::ops::{
     Add, Div, Mul, Neg, Rem, Sub,
-    AddAssign, SubAssign, MulAssign, DivAssign, RemAssign,
 };
 
 /// Arbitrary-precision floating-point number wrapper.
@@ -132,17 +130,6 @@ impl One for MpFloat {
     fn one() -> Self { Self::with_prec(Self::DEFAULT_PREC, 1.0) }
 }
 
-// ─── num_traits::Num ─────────────────────────────────────────────────────────
-
-impl Num for MpFloat {
-    type FromStrRadixErr = rug::float::ParseFloatError;
-    fn from_str_radix(str: &str, radix: u32) -> Result<Self, Self::FromStrRadixErr> {
-        let f = Float::parse_radix(str, radix as i32)
-            .map(|v| Float::with_val(Self::DEFAULT_PREC, v))?;
-        Ok(Self { inner: f })
-    }
-}
-
 // ─── std::str::FromStr ────────────────────────────────────────────────────────
 
 impl std::str::FromStr for MpFloat {
@@ -151,41 +138,6 @@ impl std::str::FromStr for MpFloat {
         let f = Float::parse(s)
             .map(|v| Float::with_val(Self::DEFAULT_PREC, v))?;
         Ok(Self { inner: f })
-    }
-}
-
-// ─── NumAssignOps ───────────────────────────────────────────────────────────
-
-impl AddAssign for MpFloat {
-    fn add_assign(&mut self, rhs: Self) {
-        self.inner += rhs.inner;
-    }
-}
-
-impl SubAssign for MpFloat {
-    fn sub_assign(&mut self, rhs: Self) {
-        self.inner -= rhs.inner;
-    }
-}
-
-impl MulAssign for MpFloat {
-    fn mul_assign(&mut self, rhs: Self) {
-        self.inner *= rhs.inner;
-    }
-}
-
-impl DivAssign for MpFloat {
-    fn div_assign(&mut self, rhs: Self) {
-        self.inner /= rhs.inner;
-    }
-}
-
-impl RemAssign for MpFloat {
-    fn rem_assign(&mut self, rhs: Self) {
-        // MPFR does not have direct rem_assign, so calculate manually
-        let q = Float::with_val(self.prec(), &self.inner / &rhs.inner);
-        let q_trunc = q.trunc();
-        self.inner = Float::with_val(self.prec(), &self.inner - q_trunc * &rhs.inner);
     }
 }
 
