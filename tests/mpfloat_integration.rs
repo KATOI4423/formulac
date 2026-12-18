@@ -24,7 +24,6 @@ use num_traits::{
     Zero,
 };
 use rug::Float;
-use rug::ops::NegAssign;
 use std::ops::{
     Add, Div, Mul, Neg, Rem, Sub,
 };
@@ -99,9 +98,8 @@ impl Rem for MpFloat {
 }
 impl Neg for MpFloat {
     type Output = Self;
-    fn neg(mut self) -> Self {
-        self.inner.neg_assign();
-        self
+    fn neg(self) -> Self {
+        Self { inner: self.inner.neg() }
     }
 }
 
