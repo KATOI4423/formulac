@@ -382,21 +382,132 @@ impl<'a, T: ComplexNum, const N: usize> ExprRef<'a, T, N> {
         }
     }
 
-    fn fmt_paren(&self, f: &mut fmt::Formatter<'_>, paren: bool) -> fmt::Result
+    /// Formats the expression using the specified number formatter.
+    ///
+    /// The formatter is applied to each real component of numeric literals,
+    /// while the expression structure and operator precedence determine the
+    /// overall output.
+    fn fmt_with<F>(&self, f: &mut fmt::Formatter<'_>, number_fmt: &F) -> fmt::Result
     where
-        T::Real : fmt::Display,
+        F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
     {
-        if paren { write!(f, "({self})") } else { write!(f, "{self}") }
+        match self.kind() {
+            ExprKind::Number { value }
+                => Self::fmt_number(value, f, number_fmt),
+            ExprKind::Argument { name, .. }
+                => write!(f, "{name}"),
+            ExprKind::UnaryOperator { kind, expr } => {
+                let (p, signed) = expr.prec();
+                write!(f, "{kind}")?;
+                expr.fmt_paren_with(f, p < Prec::Pow || signed, number_fmt)
+            },
+            ExprKind::BinaryOperator { kind, left, right }
+                => self.fmt_binary_operator(kind, left, right, f, number_fmt),
+            ExprKind::FunctionCall { kind, args }
+                => self.fmt_args_with(f, &kind.to_string(), &args, number_fmt),
+            ExprKind::UserFunctionCall { func, args }
+                => self.fmt_args_with(f, func.name(), &args, number_fmt),
+        }
     }
 
-    fn fmt_args(&self, f: &mut fmt::Formatter<'_>, name: &str, args: &[ExprRef<'a, T, N>]) -> fmt::Result
+    /// Formats a complex number using the specified real-number formatter.
+    ///
+    /// Real numbers are written without an imaginary component, pure imaginary
+    /// numbers are written with an `i` suffix, and other complex numbers are
+    /// written as a sum or difference of their real and imaginary components.
+    fn fmt_number<F>(value: &T, f: &mut fmt::Formatter<'_>, number_fmt: &F) -> fmt::Result
     where
-        T::Real : fmt::Display,
+        F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
+    {
+        let re = value.re();
+        let im = value.im();
+
+        if im.is_zero() {
+            number_fmt(&re, f)
+        } else if re.is_zero() {
+            number_fmt(&im, f)?;
+            write!(f, "i")
+        } else if im < T::Real::zero() {
+            number_fmt(&re, f)?;
+            // Preserve the sign of `im` when formatting:
+            // (re: 1, im: -2) => "1" + "-2" + "i" => "1-2i"
+            number_fmt(&im, f)?;
+            write!(f, "i")
+        } else {
+            number_fmt(&re, f)?;
+            write!(f, "+")?;
+            number_fmt(&im, f)?;
+            write!(f, "i")
+        }
+    }
+
+    /// Formats a binary operator and its operands.
+    ///
+    /// Parentheses are inserted according to operator precedence, associativity,
+    /// and operand signs to preserve the expression structure when parsed again.
+    fn fmt_binary_operator<F>(
+        &self,
+        kind: BinaryOperatorKind,
+        left: Self,
+        right: Self,
+        f: &mut fmt::Formatter<'_>,
+        number_fmt: &F,
+    ) -> fmt::Result
+    where
+        F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
+    {
+        let (lp, l_signed) = left.prec();
+        let (rp, r_signed) = right.prec();
+        let own = self.prec().0;
+
+        let (l_paren, r_paren) = if kind == BinaryOperatorKind::Pow {
+            (lp <= own || l_signed, rp < own || r_signed)
+        } else {
+            (lp < own, rp <= own || r_signed)
+        };
+        left.fmt_paren_with(f, l_paren, number_fmt)?;
+
+        match kind {
+            BinaryOperatorKind::Add | BinaryOperatorKind::Sub => write!(f, " {kind} ")?,
+            _ => write!(f, "{kind}")?,
+        }
+        right.fmt_paren_with(f, r_paren, number_fmt)
+    }
+
+    /// Formats the expression, optionally enclosing it in parentheses.
+    ///
+    /// The expression is formatted using the specified number formatter.
+    fn fmt_paren_with<F>(&self, f: &mut fmt::Formatter<'_>, paren: bool, number_fmt: &F) -> fmt::Result
+    where
+        F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
+    {
+        if paren {
+            write!(f, "(")?;
+            self.fmt_with(f, number_fmt)?;
+            write!(f, ")")
+        } else {
+            self.fmt_with(f, number_fmt)
+        }
+    }
+
+    /// Formats a function call and its arguments.
+    ///
+    /// Arguments are separated by commas and formatted using the specified
+    /// number formatter.
+    fn fmt_args_with<F>(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        name: &str,
+        args: &[ExprRef<'a, T, N>],
+        number_fmt: &F,
+    ) -> fmt::Result
+    where
+        F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
     {
         write!(f, "{name}(")?;
         for (i, arg) in args.iter().enumerate() {
             if i > 0 { write!(f, ", ")?; }
-            write!(f, "{arg}")?;
+            arg.fmt_with(f, number_fmt)?;
         }
         write!(f, ")")
     }
@@ -429,45 +540,41 @@ where
     T::Real : fmt::Display,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind() {
-            ExprKind::Number { value } => {
-                if value.im().is_zero() {
-                    write!(f, "{}", value.re())
-                } else if value.re().is_zero() {
-                    write!(f, "{}i", value.im())
-                } else if value.im() < T::Real::zero() {
-                    write!(f, "{}-{}i", value.re(), -value.im())
-                } else {
-                    write!(f, "{}+{}i", value.re(), value.im())
-                }
+        self.fmt_with(f, &|value, f| write!(f, "{value}"))
+    }
+}
+
+/// Formats the expression using scientific notation.
+///
+/// Numeric literals are formatted using lowercase exponential notation.
+impl<T: ComplexNum, const N: usize> fmt::LowerExp for ExprRef<'_, T, N>
+where
+    T::Real : fmt::LowerExp,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with(f, &|value, f| {
+            match f.precision() {
+                Some(p) => write!(f, "{value:.p$e}"),
+                None => write!(f, "{value:e}")
             }
-            ExprKind::Argument { name, .. } => write!(f, "{name}"),
-            ExprKind::UnaryOperator { kind, expr } => {
-                let (p, signed) = expr.prec();
-                write!(f, "{kind}")?;
-                expr.fmt_paren(f, p < Prec::Pow || signed)
+        })
+    }
+}
+
+/// Formats the expression using scientific notation.
+///
+/// Numeric literals are formatted using uppercase exponential notation.
+impl<T: ComplexNum, const N: usize> fmt::UpperExp for ExprRef<'_, T, N>
+where
+    T::Real : fmt::UpperExp,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with(f, &|value, f| {
+            match f.precision() {
+                Some(p) => write!(f, "{value:.p$E}"),
+                None => write!(f, "{value:E}")
             }
-            ExprKind::BinaryOperator { kind, left, right } => {
-                let (lp, _) = left.prec();
-                let (rp, r_signed) = right.prec();
-                let (own, _) = self.prec();
-                let (l_paren, r_paren) = if kind == BinaryOperatorKind::Pow {
-                    // right-associative: a^b^c is a^(b^c)
-                    let (_, l_signed) = left.prec();
-                    (lp <= own || l_signed, rp < own || r_signed)
-                } else {
-                    (lp < own, rp <= own || r_signed)
-                };
-                left.fmt_paren(f, l_paren)?;
-                match kind {
-                    BinaryOperatorKind::Add | BinaryOperatorKind::Sub => write!(f, " {kind} ")?,
-                    _ => write!(f, "{kind}")?,
-                }
-                right.fmt_paren(f, r_paren)
-            }
-            ExprKind::FunctionCall { kind, args } => self.fmt_args(f, &kind.to_string(), &args),
-            ExprKind::UserFunctionCall { func, args } => self.fmt_args(f, func.name(), &args),
-        }
+        })
     }
 }
 
@@ -475,6 +582,30 @@ where
 impl<T: ComplexNum, const N: usize> fmt::Display for Expr<T, N>
 where
     T::Real : fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.view().fmt(f)
+    }
+}
+
+/// Formats the expression using lowercase exponential notation.
+///
+/// See [`ExprRef`]'s [`fmt::LowerExp`] implementation for details.
+impl<T: ComplexNum, const N: usize> fmt::LowerExp for Expr<T, N>
+where
+    T::Real : fmt::LowerExp,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.view().fmt(f)
+    }
+}
+
+/// Formats the expression using uppercase exponential notation.
+///
+/// See [`ExprRef`]'s [`fmt::UpperExp`] implementation for details.
+impl<T: ComplexNum, const N: usize> fmt::UpperExp for Expr<T, N>
+where
+    T::Real : fmt::UpperExp,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.view().fmt(f)
@@ -740,13 +871,23 @@ mod tests {
 
     #[test]
     fn display_numbers() {
-        let show = |c: Complex<f64>| {
-            Builder::<Complex<f64>, 1>::new("a*x", ["x"]).with_constants([("a", c)]).parse().unwrap().to_string()
-        };
-        assert_eq!(show(c(-3.0, 0.0)), "-3*x");
-        assert_eq!(show(c(0.0, -2.0)), "-2i*x");
-        assert_eq!(show(c(1.5, 2.0)), "(1.5+2i)*x");
-        assert_eq!(show(c(1.0, -2.0)), "(1-2i)*x");
+        let cases = [
+            (c(-3.0, 0.0), "-3*x", "-3e0*x", "-3E0*x"),
+            (c(0.0, -2.0), "-2i*x", "-2e0i*x", "-2E0i*x"),
+            (c(1.5, 2.0), "(1.5+2i)*x", "(1.5e0+2e0i)*x", "(1.5E0+2E0i)*x"),
+            (c(1.0, -2.0), "(1-2i)*x", "(1e0-2e0i)*x", "(1E0-2E0i)*x"),
+        ];
+
+        for (value, display, lower_exp, upper_exp) in cases {
+            let expr = Builder::<Complex<f64>, 1>::new("a*x", ["x"])
+                .with_constants([("a", value)])
+                .parse()
+                .unwrap();
+
+            assert_eq!(format!("{expr}"), display);
+            assert_eq!(format!("{expr:e}"), lower_exp);
+            assert_eq!(format!("{expr:E}"), upper_exp);
+        }
     }
 
     #[test]
