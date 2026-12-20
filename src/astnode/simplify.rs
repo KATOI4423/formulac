@@ -407,21 +407,28 @@ impl<T: ComplexNum> AstNode<T> {
         let mut base = base.simplify();
         let mut exp  = exp.simplify();
 
-        // (x^a)^b → x^(a*b) is valid only when b is an i32-compatible integer
+        // (x^a)^b → x^(a*b) is valid only when both a and b are integers.
         loop {
             if !matches!(&exp, Self::Number { value, .. } if Self::is_i32_compatible(value)) {
                 break;
             }
 
-            match base {
-                Self::FunctionCall { kind: FunctionKind::Pow | FunctionKind::Powi, mut args, .. } => {
-                    let inner_base = Self::unwrap_rc(args.remove(0));
-                    let inner_exp  = Self::unwrap_rc(args.remove(0));
-                    exp  = inner_exp.mul(exp).simplify();
-                    base = inner_base.simplify();
-                }
-                other => { base = other; break; }
+            let Self::FunctionCall {
+                kind: FunctionKind::Pow | FunctionKind::Powi,
+                args,
+                ..
+            } = &base else {
+                break;
+            };
+
+            let inner_exp = Self::unwrap_rc(args[1].clone());
+            if !matches!(&inner_exp, Self::Number { value, .. } if Self::is_i32_compatible(value)) {
+                break;
             }
+
+            let inner_base = Self::unwrap_rc(args[0].clone());
+            exp  = inner_exp.mul(exp).simplify();
+            base = inner_base.simplify();
         }
 
         // x^1 → x, x^0 → 1
@@ -850,7 +857,8 @@ mod fold_tests {
             .powi(3).simplify();
         let expected = x.clone().powi(2)
             .pow(AstNode::Number { value: c(1.5, 0.0), span });
-        assert_eq!(result, expected);
+        // (z^a)^b is equal to z^(a*b) only in the case of both a and b are integers.
+        assert_ne!(result, expected);
     }
 
     #[test]
