@@ -585,6 +585,10 @@ mod compile_test {
     use approx::assert_abs_diff_eq;
     use num_complex::Complex;
 
+    fn c(re: f64, im: f64) -> Complex<f64> {
+        Complex::new(re, im)
+    }
+
     #[test]
     fn test_constant_number() {
         let f = Builder::<Complex<f64>, _>::new("42", [])
@@ -1098,6 +1102,33 @@ mod compile_test {
         assert_eq!(len("exp(x)*sin(x)*x + 2*exp(x)*sin(x)*x"), len("3*exp(x)*sin(x)*x"));
         assert_eq!(len("x*sin(x) + sin(x)*x"), len("2*x*sin(x)"));
         assert_eq!(len("3*x*sin(x) - 3*x*sin(x)"), len("0"));
+    }
+
+    #[test]
+    fn simplified_and_raw_compile_agree_for_powi() {
+        let cases = [
+            "powi(z, 3)", "powi(z+1, -2)", "powi(z, 0)",
+            "powi(z, 2.5)",
+        ];
+        let targets = [
+            c(-2.0, 0.0), c(2.0, 0.0), c(0.0, 0.0),
+            c(0.0, -1.0), c(0.0, 1.0), c(2.0, -1.0),
+            c(5.5, -3.14), c(-10.13, 5.09),
+        ];
+        const EPS: f64 = 1.0e-12;
+
+        for formula in cases {
+            let builder = Builder::new(formula, ["z"]);
+            let compiled = builder.compile().unwrap();
+            let raw = builder.parse().unwrap().compile();
+
+            for z in targets {
+                let c = compiled.eval(&[z]);
+                let r = raw.eval(&[z]);
+                assert!((c.re - r.re).abs() <= EPS, "z: {z}, c: {c}, r: {r}");
+                assert!((c.im - r.im).abs() <= EPS, "z: {z}, c: {c}, r: {r}");
+            }
+        }
     }
 }
 

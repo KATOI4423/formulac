@@ -54,11 +54,15 @@ impl<T: ComplexNum> AstNode<T> {
             Self::BinaryOperator { kind, left, right, span } => {
                 Self::fold_binary(kind, span, (*left).clone(), (*right).clone())
             }
-            // pow/powi get their own folding path.
-            Self::FunctionCall { kind: FunctionKind::Pow  | FunctionKind::Powi, mut args, .. } => {
+            Self::FunctionCall { kind: FunctionKind::Pow, mut args, .. } => {
                 let base = Self::unwrap_rc(args.remove(0));
                 let exp  = Self::unwrap_rc(args.remove(0));
                 Self::fold_pow(base, exp)
+            }
+            Self::FunctionCall { kind: FunctionKind::Powi, mut args, .. } => {
+                let base = Self::unwrap_rc(args.remove(0));
+                let exp  = Self::unwrap_rc(args.remove(0));
+                Self::fold_powi(base, exp)
             }
             Self::FunctionCall { kind, args, span } => {
                 Self::fold_generic_fn(kind, span, args, |k, s, a| Self::FunctionCall { kind: k, args: a, span: s })
@@ -456,6 +460,70 @@ impl<T: ComplexNum> AstNode<T> {
                 => b.powi(e.re().to_i32()),
             (b, e) => {
                 b.pow(e)
+            },
+        }
+    }
+
+    fn fold_powi(base: Self, exp: Self) -> Self
+    {
+        let mut base = base.simplify();
+        let mut exp  = match exp.simplify() {
+            Self::Number { value, span } => {
+                Self::Number {
+                    value: T::from(T::Real::from_f64(value.re().to_i32() as f64)),
+                    span,
+                }
+            },
+            exp => exp,
+        };
+
+        // (x^a)^b → x^(a*b) is valid only when both a and b are integers.
+        loop {
+            // Normalize the exponent to an integer.
+            let Self::Number { value: exp_value, .. } = &exp else {
+                break
+            };
+            let exp_i32 = exp_value.re().to_i32();
+
+            let Self::FunctionCall {
+                kind: FunctionKind::Powi,
+                args,
+                ..
+            } = &base else {
+                break
+            };
+
+            let Self::Number{ value: inner_exp, span } = Self::unwrap_rc(args[1].clone()) else {
+                break
+            };
+            let inner_exp = inner_exp.re().to_i32();
+
+            // not fold when (a * b) is not within i32-range.
+            let Some(value) = inner_exp.checked_mul(exp_i32) else {
+                break
+            };
+
+            let inner_base = Self::unwrap_rc(args[0].clone());
+            exp  = Self::Number { value: T::from(T::Real::from_f64(value as f64)), span };
+            base = inner_base.simplify();
+        }
+
+        // x^1 → x, x^0 → 1
+        if let Self::Number { value: e, span: s } = &exp {
+            if (*e).is_one()  { return base; }
+            if (*e).is_zero() { return Self::one(*s); }
+        }
+
+        match (base, exp) {
+            (Self::Number { value: base, span }, Self::Number { value: exp, .. }) =>
+                Self::Number { value: base.powi(exp.re().to_i32()), span },
+            (base, exp) => {
+                let span = base.span();
+                Self::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![Rc::new(base), Rc::new(exp)],
+                    span,
+                }
             },
         }
     }
@@ -879,6 +947,89 @@ mod fold_tests {
 
         // Ensure that the simplified AST preserves the nested power.
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn fold_powi() {
+        let s1 = (0..1).into();
+        let s2 = (1..2).into();
+        let x = AstNode::Argument { index: 0, span: s1 };
+        let y = AstNode::Argument { index: 1, span: s2 };
+
+        let cases = [
+            // ( x, y, Powi(x, y) )
+            (
+                AstNode::Number { value: c(2.5, 0.0), span: s1 },
+                AstNode::Number { value: c(3.0, 0.0), span: s2 },
+                AstNode::Number { value: c(2.5_f64.powi(3), 0.0), span: s1 },
+            ),
+            (
+                x.clone(),
+                AstNode::Number { value: c(2.5, 0.0), span: s2 },
+                AstNode::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![
+                        Rc::new(x.clone()),
+                        // Force the conversion of `exp` from `2.5` to `2`.
+                        Rc::new(AstNode::Number { value: c(2.0, 0.0), span: s2 }),
+                    ],
+                    span: x.span(),
+                },
+            ),
+            (
+                x.clone(), y.clone(),
+                AstNode::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![Rc::new(x.clone()), Rc::new(y.clone())],
+                    span: x.span(),
+                },
+            ),
+            (
+                x.clone().powi(2), AstNode::Number { value: c(3.0, 0.0), span: s2 },
+                x.clone().powi(6),
+            ),
+            (
+                AstNode::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![
+                        Rc::new(x.clone()),
+                        Rc::new(AstNode::Number { value: c(2.5, 0.0), span: s2 }),
+                    ],
+                    span: s1,
+                },
+                AstNode::Number { value: c(3.0, 0.0), span: (2..3).into() },
+                AstNode::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![
+                        Rc::new(x.clone()),
+                        Rc::new(AstNode::Number { value: c(6.0, 0.0), span: s2 }),
+                    ],
+                    span: s1,
+                },
+            ),
+            (
+                x.clone().powi(i32::MAX),
+                AstNode::Number { value: c(2.0, 0.0), span: s2 },
+                AstNode::FunctionCall {
+                    kind: FunctionKind::Powi,
+                    args: vec![
+                        Rc::new(x.clone().powi(i32::MAX)),
+                        Rc::new(AstNode::Number { value: c(2.0, 0.0), span: s2 }),
+                    ],
+                    span: s1,
+                },
+            ),
+        ];
+
+        for (x, y, expected) in cases {
+            let span = x.span();
+            let result = AstNode::FunctionCall {
+                kind: FunctionKind::Powi,
+                args: vec![Rc::new(x.clone()), Rc::new(y.clone())],
+                span,
+            }.simplify();
+            assert_astnode_eq!(result, expected);
+        }
     }
 
     #[test]
