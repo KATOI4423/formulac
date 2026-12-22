@@ -336,6 +336,24 @@ impl<T: ComplexNum> AstNode<T> {
                 left.compile_into(out);
                 out.push(Instruction::UnaryOperator(UnaryOperatorKind::Negative))
             },
+            // x * y^(-1) => x / y
+            Self::BinaryOperator { kind: BinaryOperatorKind::Mul, left, right, .. }
+                if right.get_const_powi_exponent() == Some(-1) =>
+            {
+                left.compile_into(out);
+                let Self::FunctionCall { args, .. } = right.as_ref() else { unreachable!() };
+                args[0].compile_into(out);
+                out.push(Instruction::BinaryOperator(BinaryOperatorKind::Div));
+            },
+            //  y^(-1) * x => x / y
+            Self::BinaryOperator { kind: BinaryOperatorKind::Mul, left, right, .. }
+                if left.get_const_powi_exponent() == Some(-1) =>
+            {
+                right.compile_into(out);
+                let Self::FunctionCall { args, .. } = left.as_ref() else { unreachable!() };
+                args[0].compile_into(out);
+                out.push(Instruction::BinaryOperator(BinaryOperatorKind::Div));
+            },
             Self::BinaryOperator { kind, left, right, .. } => {
                 left.compile_into(out);
                 right.compile_into(out);
@@ -344,8 +362,15 @@ impl<T: ComplexNum> AstNode<T> {
             Self::FunctionCall { kind: FunctionKind::Powi, args, .. }
                 if let Some(n) = self.get_const_powi_exponent() =>
             {
-                args[0].compile_into(out);
-                out.push(Instruction::PowiConst(n)); // Convert only once during compilation.
+                if n == -1 {
+                    // 1 / x
+                    out.push(Instruction::Constant(T::one()));
+                    args[0].compile_into(out);
+                    out.push(Instruction::BinaryOperator(BinaryOperatorKind::Div));
+                } else {
+                    args[0].compile_into(out);
+                    out.push(Instruction::PowiConst(n)); // Convert only once during compilation.
+                }
             },
             Self::FunctionCall { kind, args, .. } => {
                 args.iter().for_each(|arg| arg.compile_into(out));
@@ -498,6 +523,19 @@ mod stack_size_tests {
                 arg(),
                 arg(),
                 Instruction::BinaryOperator(BinaryOperatorKind::Sub),
+            ],
+            2,
+        );
+    }
+
+    #[test]
+    fn test_calc_stack_size_optimized_divition() {
+        // a * b^(-1) => a / b
+        assert_stack_size(
+            &[
+                arg(),
+                arg(),
+                Instruction::BinaryOperator(BinaryOperatorKind::Div),
             ],
             2,
         );
@@ -842,5 +880,79 @@ mod astnode_tests {
                 Instruction::BinaryOperator(BinaryOperatorKind::Mul),
             ],
         );
+    }
+
+    #[test]
+    fn reciprocal_multiplication_is_lowered_to_div_instruction() {
+        let arg = |idx, span| AstNode::<Complex<f64>>::Argument { index: idx, span: (span..span+1).into() };
+
+        // x * powi(y, -1) => x / y
+        let ast = arg(0, 0).mul(arg(1, 1).powi(-1));
+        let program = ast.compile();
+        assert!(program.code().iter().any(|i| matches!(i, Instruction::BinaryOperator(BinaryOperatorKind::Div))));
+        assert!(!program.code().iter().any(|i| matches!(i, Instruction::PowiConst(-1))));
+
+        // powi(y, -1) * x => x / y
+        let ast = arg(1, 1).powi(-1).mul(arg(0, 0));
+        let program = ast.simplify().compile();
+        assert!(program.code().iter().any(|i| matches!(i, Instruction::BinaryOperator(BinaryOperatorKind::Div))));
+        assert!(!program.code().iter().any(|i| matches!(i, Instruction::PowiConst(-1))));
+        assert_eq!(
+            program.code(),
+            vec![
+                Instruction::Argument(0),
+                Instruction::Argument(1),
+                Instruction::BinaryOperator(BinaryOperatorKind::Div),
+            ],
+        );
+    }
+
+    #[test]
+    fn reciprocal_is_lowered() {
+        // 1 / x
+        let ast = num(1.0).div(x_at(0));
+        let program = ast.simplify().compile();
+        assert_eq!(
+            program.code(),
+            vec![
+                Instruction::Constant(Complex::new(1.0, 0.0)),
+                Instruction::Argument(0),
+                Instruction::BinaryOperator(BinaryOperatorKind::Div),
+            ],
+        );
+    }
+
+    #[test]
+    fn div_chain_compiles_to_two_div_instructions() {
+        let arg = |idx, span| AstNode::<Complex<f64>>::Argument { index: idx, span: (span..span+1).into() };
+
+        let ast = arg(0, 0).div(arg(1, 1)).div(arg(2, 2));
+        let program = ast.compile();
+        assert_eq!(program.code().iter()
+            .filter(|ast| *ast == &Instruction::<Complex<f64>>::BinaryOperator(BinaryOperatorKind::Div))
+            .count(),
+            2
+        );
+
+        let ast = arg(0, 0).mul(arg(1, 1)).div(arg(2, 2));
+        let program = ast.simplify().compile();
+        assert_eq!(program.code().iter()
+            .filter(|ast| *ast == &Instruction::<Complex<f64>>::BinaryOperator(BinaryOperatorKind::Mul))
+            .count(),
+            1
+        );
+        assert_eq!(program.code().iter()
+            .filter(|ast| *ast == &Instruction::<Complex<f64>>::BinaryOperator(BinaryOperatorKind::Div))
+            .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn negative_power_other_than_minus_one_is_unchanged() {
+        let ast = num(2.0).mul(x_at(0).powi(-2));
+        let program = ast.simplify().compile();
+        assert!(!program.code().iter().any(|i| matches!(i, Instruction::BinaryOperator(BinaryOperatorKind::Div))));
+        assert!(program.code().iter().any(|i| matches!(i, Instruction::PowiConst(-2))));
     }
 }

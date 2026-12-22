@@ -821,6 +821,7 @@ mod compile_test {
                   "sin(x)*y + cos(x)*y", "sin(x*y) - y*cos(x*y)",
                   "diff(x^3 + sin(x*y), x)", "(x+y)*(x-y)*(x+1)*(y+2)",
                   "x^3", "x^3 + y^2 * x", "powi(x, y)", "powi(x + y, 3) * powi(x, y)",
+                  "x/y", "x * y / (x + 1)", "1/x",
         ] {
             let p = Builder::<Complex<f64>, 2>::new(f, ["x", "y"]).build_tokens().unwrap();
             assert_eq!(p.stack_size(), simulate_max_depth(p.code()), "formula: {f}");
@@ -1128,6 +1129,26 @@ mod compile_test {
                 assert!((c.re - r.re).abs() <= EPS, "z: {z}, c: {c}, r: {r}");
                 assert!((c.im - r.im).abs() <= EPS, "z: {z}, c: {c}, r: {r}");
             }
+        }
+    }
+
+    #[test]
+    fn div_matches_direct_division_bitwise() {
+        let cases = [
+            49.0, 1.0, 2.0, 3.0,
+            -3.0, -2.0, -1.0,
+            3.14, 6.606, std::f64::consts::GOLDEN_RATIO,
+        ];
+        let expr = Builder::new("x / y", ["x", "y"])
+            .compile().unwrap();
+
+        for target in cases {
+            let val = c(target, 0.0);
+            let actual = expr.eval(&[val, val]);
+            let expected = val.fdiv(val);
+
+            assert_eq!(actual.re().to_bits(), expected.re().to_bits(), "target: {target}, actual: {actual}, expected: {expected}");
+            assert_eq!(actual.im().to_bits(), expected.im().to_bits(), "target: {target}, actual: {actual}, expected: {expected}");
         }
     }
 }
