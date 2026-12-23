@@ -3,8 +3,14 @@
 //! Benchmarks for formulac, split into two kinds of groups:
 //!
 //! - `compile/*`  : cost of `Builder::compile()` (Builder construction is excluded)
-//! - `eval/*`     : cost of calling the compiled closure (compile is excluded)
+//! - `eval_s/*`   : cost of `eval_with_scratch` (compile is excluded, the Scratch is reused)
+//! - `eval/*`     : cost of `eval`, which also allocates the value stack (only where no
+//!   `eval_s/*` variant exists, and `eval/constant` to compare with `eval_s/constant`)
 //! - `builder/*`  : cost of `Builder::new` + `with_constants` only
+//!
+//! The speed of the built-in functions themselves (sin, exp, ...) is a property of
+//! the `ComplexNum` implementation, not of formulac, and is not benchmarked here.
+//! `eval_s/overhead/*` measures what formulac adds on top of it.
 //!
 //! Notes:
 //! - `simplify()` folds constants and merges like terms, so every `eval/*` formula
@@ -23,6 +29,7 @@ use criterion::{
     Criterion,
 };
 use formulac::builder::Builder;
+use formulac::core::ComplexNum;
 use formulac::UserFn;
 use num_complex::Complex;
 
@@ -202,20 +209,6 @@ fn compile_cases(c: &mut Criterion, group: &str, cases: &[(&str, &str)], consts:
     g.finish();
 }
 
-/// eval/<group>/<name> for one-argument formulas. compile() is outside the loop.
-fn eval_cases(c: &mut Criterion, group: &str, cases: &[(&str, &str)], consts: &[(&str, C)]) {
-    let x = Complex::new(0.7, 0.1);
-    let mut g = c.benchmark_group(group);
-    for (name, formula) in cases {
-        let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
-            .with_constants(consts.iter().cloned())
-            .compile()
-            .unwrap();
-        g.bench_function(*name, |b| b.iter(|| expr.eval(black_box(&[x]))));
-    }
-    g.finish();
-}
-
 /// eval_s/<group>/<name> for one-argument formulas. compile() is outside the loop.
 fn eval_cases_scratch(c: &mut Criterion, group: &str, cases: &[(&str, &str)], consts: &[(&str, C)]) {
     let x = Complex::new(0.7, 0.1);
@@ -359,9 +352,6 @@ fn bench_eval_basic(c: &mut Criterion) {
     c.bench_function("eval/constant", |b| b.iter(|| constant.eval(black_box(&[]))));
     c.bench_function("eval_s/constant", |b| b.iter(|| constant.eval_with_scratch(black_box(&[]), &mut scratch)));
 
-    eval_cases(c, "eval/basic", SIMPLE_CASES, &[]);
-    eval_cases(c, "eval/practical", PRACTICAL_CASES, &practical_consts());
-    eval_cases(c, "eval/diff", DIFF_CASES, &[]);
     eval_cases_scratch(c, "eval_s/basic", SIMPLE_CASES, &[]);
     eval_cases_scratch(c, "eval_s/arith", ARITH_CASES, &[]);
     eval_cases_scratch(c, "eval_s/practical", PRACTICAL_CASES, &practical_consts());
@@ -372,9 +362,8 @@ fn bench_eval_basic(c: &mut Criterion) {
 
 /// Benchmarks evaluation of formulas with constant integer exponents.
 ///
-/// `compile()` is excluded from the measured loop (see `eval_cases`).
+/// `compile()` is excluded from the measured loop (see `eval_cases_scratch`).
 fn bench_eval_powi_const(c: &mut Criterion) {
-    eval_cases(c, "eval/powi_const", POWI_CONST_CASE, &[]);
     eval_cases_scratch(c, "eval_s/powi_const", POWI_CONST_CASE, &[]);
 }
 
@@ -426,67 +415,44 @@ fn bench_eval_user_function(c: &mut Criterion) {
     g.finish();
 }
 
-/// Benchmarks evaluation of builtin unary functions through compiled formulas.
-macro_rules! bench_builtin_unary {
-    ($c:expr, $($f:ident),* $(,)?) => {{
-        let x = Complex::new(1.0_f64, 0.5);
+/// (name, formula, the formula written in Rust)
+type OverheadCase = (&'static str, &'static str, fn(C) -> C);
 
-        $(
-            {
-                let mut g = $c.benchmark_group(
-                    concat!("eval/builtin/", stringify!($f))
-                );
+/// eval_s/overhead/<case>/{native,formulac}: a formula written in Rust and evaluated
+/// as a compiled formula.
+///
+/// The numerical work is done by the same `Complex<f64>` operations on both sides,
+/// so the difference approximates the cost of formulac itself (instruction dispatch
+/// and the value stack). It is a guide, not an exact measure: the compiled program
+/// may evaluate an equivalent form (e.g. Horner form, or one `sin_cos` for
+/// `sin(x) + cos(x)`, which makes that case faster than the native code).
+/// The speed of the individual functions belongs to the value type and is not measured.
+fn bench_eval_overhead(c: &mut Criterion) {
+    let x = Complex::new(0.7, 0.1);
+    let cases: [OverheadCase; 4] = [
+        ("conj", "conj(x)", |x| x.conj()),
+        // Complex constants on the native side too, as in the compiled formula.
+        ("polynomial", "x*x + 2*x + 1", |x| x * x + Complex::new(2.0, 0.0) * x + Complex::new(1.0, 0.0)),
+        ("sin_plus_cos", "sin(x) + cos(x)", |x| x.sin() + x.cos()),
+        // formulac divides with `ComplexNum::div` (`Complex::fdiv` for Complex<f64>), so the native side does too.
+        ("nested", "exp(sin(x) * x) / (x + 1)", |x| ComplexNum::div((x.sin() * x).exp(), x + Complex::new(1.0, 0.0))),
+    ];
+    for (name, formula, native) in cases {
+        let mut g = c.benchmark_group(format!("eval_s/overhead/{name}"));
+        g.bench_function("native", |b| b.iter(|| native(black_box(x))));
 
-                let expr = Builder::<Complex<f64>, 1>::new(
-                    concat!(stringify!($f), "(x)"),
-                    ["x"],
-                )
-                .compile()
-                .unwrap();
-
-                g.bench_function("parsed", |b| {
-                    b.iter(|| expr.eval(black_box(&[x])))
-                });
-
-                g.finish();
-            }
-        )*
-    }};
+        let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"]).compile().unwrap();
+        let mut scratch = expr.new_scratch();
+        g.bench_function("formulac", |b| b.iter(|| expr.eval_with_scratch(black_box(&[x]), &mut scratch)));
+        g.finish();
+    }
 }
 
-fn bench_eval_builtin_unary(c: &mut Criterion) {
-    bench_builtin_unary!(
-        c,
-        sin, cos, tan,
-        asin, acos, atan,
-        sinh, cosh, tanh,
-        asinh, acosh, atanh,
-        exp, ln, log10,
-        sqrt, abs, conj,
-    );
-}
-
-fn bench_eval_builtin_pow(c: &mut Criterion) {
+fn bench_eval_builtin_powi(c: &mut Criterion) {
     let x = Complex::new(1.0_f64, 0.5);
-    let y = Complex::new(2.0_f64, -0.5);
-
-    let mut g = c.benchmark_group("eval/builtin/pow");
-
-    let expr = Builder::<Complex<f64>, 2>::new(
-        "pow(x, y)",
-        ["x", "y"],
-    )
-    .compile()
-    .unwrap();
-
-    g.bench_function("parsed", |b| {
-        b.iter(|| expr.eval(black_box(&[x, y])))
-    });
-
-    g.finish();
-
     let yi = Complex::new(3.0_f64, 0.0);
 
+    // The exponent is an argument, so it is converted with `Real::to_i32` on every call.
     let mut g = c.benchmark_group("eval/builtin/powi");
 
     let expr = Builder::<Complex<f64>, 2>::new(
@@ -557,8 +523,8 @@ criterion_group!(
     bench_eval_scaling,
     bench_eval_args,
     bench_eval_user_function,
-    bench_eval_builtin_unary,
-    bench_eval_builtin_pow,
+    bench_eval_overhead,
+    bench_eval_builtin_powi,
     bench_eval_derivative_api,
     bench_eval_polynomial,
 );

@@ -502,7 +502,7 @@ The benchmarks are located in `benches/benches.rs` and cover:
 - Differentiate expressions
 - Invalid expressions (error cases)
 - Practical expressions (polynomials, wave functions, exponential decay)
-- Evaluation of standard mathematical functions through compiled expressions (sin, cos, pow, etc.)
+- Evaluation overhead: the same computation written in Rust and evaluated as a compiled formula (`eval_s/overhead/*`). The speed of the functions themselves (sin, cos, pow, etc.) depends on the `ComplexNum` implementation and is not benchmarked.
 
 Multi-threaded evaluation (1 / 4 / 8 threads, using `Complex<f64>`) is measured in `benches/threads.rs`; run it with `cargo bench --bench threads`.
 
