@@ -89,7 +89,7 @@ can be used with any type implementing the crate-defined `ComplexNum` trait.
 `formulac` provides support for:
 
 - `num_complex::Complex<f64>`
-- `num_complex::Complex<f32>` (enable `complex-f32` feature)
+- `num_complex::Complex<f32>`
 
 No additional implementation is required when using these types.
 

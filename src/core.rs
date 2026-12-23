@@ -154,11 +154,7 @@ macro_rules! impl_real {
     } )* };
 }
 
-#[cfg(feature = "complex-f64")]
-impl_real!(f64);
-
-#[cfg(feature = "complex-f32")]
-impl_real!(f32);
+impl_real!(f32, f64);
 
 /// Provides mathematical operations for complex number types.
 ///
@@ -289,8 +285,19 @@ macro_rules! impl_complex {
     } )* };
 }
 
-#[cfg(feature = "complex-f64")]
-impl_complex!(f64);
+impl_complex!(f32, f64);
 
-#[cfg(feature = "complex-f32")]
-impl_complex!(f32);
+#[cfg(test)]
+mod tests {
+    use crate::Builder;
+    use num_complex::Complex;
+
+    #[test]
+    fn complex_f32_and_f64_are_both_supported() {
+        let f32_formula = Builder::<Complex<f32>, 1>::new("x * x + 1", ["x"]).compile().unwrap();
+        assert_eq!(f32_formula.eval(&[Complex::new(2.0, 0.0)]), Complex::new(5.0, 0.0));
+
+        let f64_formula = Builder::<Complex<f64>, 1>::new("x * x + 1", ["x"]).compile().unwrap();
+        assert_eq!(f64_formula.eval(&[Complex::new(2.0, 0.0)]), Complex::new(5.0, 0.0));
+    }
+}
