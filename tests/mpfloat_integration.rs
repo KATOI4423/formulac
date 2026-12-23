@@ -1132,3 +1132,15 @@ fn mp_division_through_formula() {
     let result = to_f64(&f.eval(&[mp(x.re, x.im), mp(y.re, y.im)]));
     assert_rel(result, x / y + x.inv(), "x / y + 1 / x");
 }
+
+#[test]
+fn mp_words_accepted_by_from_str_are_not_literals() {
+    // `rug::Float::parse` accepts "nan" and "inf"; formulac must not hand words to it.
+    for word in ["nan", "inf", "infi"] {
+        assert!(Builder::<MpComplex, 0>::new(word, []).compile().is_err(), "{word}");
+    }
+    let f = Builder::<MpComplex, 1>::new("nan + 1", ["nan"])
+        .compile()
+        .expect("an argument named nan must be accepted");
+    assert_close(to_f64(&f.eval(&[mp(2.0, 0.0)])), Complex::new(3.0, 0.0), 1e-14, "nan + 1 with nan = 2");
+}

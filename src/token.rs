@@ -102,10 +102,23 @@ pub(crate) enum Token<T: ComplexNum> {
     },
 }
 
+/// Returns whether `s` is lexed as a numeric literal (it starts with a digit or `.`).
+///
+/// Only such text is handed to `T::Real::from_str`. The parsers of numeric
+/// types also accept words such as `inf`, `NaN` or `infinity`; without this
+/// check those words would become numbers and hide arguments, constants and
+/// functions with the same name, depending on the type `T`.
+fn is_numeric_literal(s: &str) -> bool {
+    matches!(s.as_bytes().first(), Some(b'0'..=b'9' | b'.'))
+}
+
 impl<T: ComplexNum> Token<T> {
-    /// Attempts to parse a string as a real number.
+    /// Attempts to parse a numeric literal as a real number.
     fn parse_real(s: &str) -> Option<T>
     {
+        if !is_numeric_literal(s) {
+            return None;
+        }
         s.parse::<T::Real>().ok().map(|v| T::from(v))
     }
 
@@ -115,6 +128,9 @@ impl<T: ComplexNum> Token<T> {
         let num_part = s.strip_suffix(IMAGINARY_UNIT)?;
         if num_part.is_empty() {
             return Some(T::from_parts(T::Real::zero(), T::Real::one()));
+        }
+        if !is_numeric_literal(num_part) {
+            return None;
         }
         num_part.parse::<T::Real>().ok().map(|v| T::from_parts(T::Real::zero(), v))
     }
@@ -140,8 +156,10 @@ impl<T: ComplexNum> Token<T> {
         let span = lexeme.span();
 
         // 1. Number or constant
-        if let Some(value) = Self::parse_real(text)
-            .or_else(|| Self::parse_imaginary(text))
+        // Imaginary literals first, so `from_str` never receives the text `3i`
+        // (a lenient parser could read it as `3`).
+        if let Some(value) = Self::parse_imaginary(text)
+            .or_else(|| Self::parse_real(text))
             .or_else(|| constants.get(text))
         {
             return Ok(Token::Number { value, span });
@@ -303,6 +321,57 @@ mod token_tests {
         assert!(matches!(Token::try_from(&lex_l, &args, &constants, &users).unwrap(), Token::LParen { span: _ }));
         assert!(matches!(Token::try_from(&lex_r, &args, &constants, &users).unwrap(), Token::RParen { span: _ }));
         assert!(matches!(Token::try_from(&lex_c, &args, &constants, &users).unwrap(), Token::Comma { span: _ }));
+    }
+
+    #[test]
+    fn test_words_accepted_by_from_str_are_not_numbers() {
+        // `f64::from_str` accepts these words, but they are not numeric literals.
+        let constants = Constants::<Complex<f64>>::new();
+        let users = UserFnTable::new();
+        let args: [&str; 0] = [];
+        for word in ["inf", "Inf", "infinity", "nan", "NaN", "infi", "nani", "NaNi"] {
+            let lex = Lexeme::new(word, 0..word.len());
+            assert!(
+                matches!(Token::try_from(&lex, &args, &constants, &users), Err(ParseError::UnknownToken { .. })),
+                "{word} must not be a number",
+            );
+        }
+    }
+
+    #[test]
+    fn test_words_accepted_by_from_str_can_be_arguments() {
+        let constants = Constants::<Complex<f64>>::new();
+        let users = UserFnTable::new();
+        let args = ["inf", "nan"];
+        for (index, word) in args.iter().enumerate() {
+            let lex = Lexeme::new(word, 0..word.len());
+            match Token::try_from(&lex, &args, &constants, &users).unwrap() {
+                Token::Argument { index: i, .. } => assert_eq!(i, index),
+                other => panic!("{word}: expected Argument, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_numeric_literal_forms() {
+        let constants = Constants::<Complex<f64>>::new();
+        let users = UserFnTable::new();
+        let args: [&str; 0] = [];
+        for (text, expected) in [
+            ("2", Complex::new(2.0, 0.0)),
+            (".5", Complex::new(0.5, 0.0)),
+            ("1e-3", Complex::new(1.0e-3, 0.0)),
+            ("i", Complex::new(0.0, 1.0)),
+            ("2i", Complex::new(0.0, 2.0)),
+            (".5i", Complex::new(0.0, 0.5)),
+            ("1e-3i", Complex::new(0.0, 1.0e-3)),
+        ] {
+            let lex = Lexeme::new(text, 0..text.len());
+            match Token::try_from(&lex, &args, &constants, &users).unwrap() {
+                Token::Number { value, .. } => assert_eq!(value, expected, "{text}"),
+                other => panic!("{text}: expected Number, got {other:?}"),
+            }
+        }
     }
 
     #[test]
