@@ -503,8 +503,15 @@ impl<T: ComplexNum> AstNode<T> {
                 break
             };
 
+            // The exponent is stored as a `T`. Do not fold when `T::Real` cannot
+            // hold it exactly (e.g. f32 above 2^24), or the exponent would change.
+            let folded = T::from(T::Real::from_f64(value as f64));
+            if !Self::is_i32_compatible(&folded) || folded.re().to_i32() != value {
+                break
+            }
+
             let inner_base = Self::unwrap_rc(args[0].clone());
-            exp  = Self::Number { value: T::from(T::Real::from_f64(value as f64)), span };
+            exp  = Self::Number { value: folded, span };
             base = inner_base.simplify();
         }
 
@@ -947,6 +954,19 @@ mod fold_tests {
 
         // Ensure that the simplified AST preserves the nested power.
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn nested_powi_is_not_folded_when_the_exponent_is_not_exact_in_real() {
+        // 4097 * 4097 = 16785409 > 2^24 cannot be stored exactly in f32.
+        let x = AstNode::<Complex<f32>>::Argument { index: 0, span: Span::from(0..1) };
+        let result = x.clone().powi(4097).powi(4097).simplify();
+        assert!(result.structurally_eq(&x.clone().powi(4097).powi(4097)), "{result:?}");
+
+        // f64 holds it exactly, so the powers are merged.
+        let x = x_at(0);
+        let result = x.clone().powi(4097).powi(4097).simplify();
+        assert!(result.structurally_eq(&x.powi(16785409)), "{result:?}");
     }
 
     #[test]

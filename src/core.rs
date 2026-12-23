@@ -125,7 +125,9 @@ macro_rules! impl_real {
         }
 
         fn is_i32_compatible(&self) -> bool {
-            self.fract() == 0.0 && (i32::MIN as Self..=i32::MAX as Self).contains(self)
+            // `i32::MAX as f32` rounds up to 2^31, which is out of range.
+            // -(i32::MIN) = 2^31 is exact in both f32 and f64, so compare against it exclusively.
+            self.fract() == 0.0 && *self >= i32::MIN as Self && *self < -(i32::MIN as Self)
         }
 
         // Constants
@@ -289,8 +291,36 @@ impl_complex!(f32, f64);
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::Builder;
     use num_complex::Complex;
+
+    #[test]
+    fn is_i32_compatible_boundaries() {
+        assert!(2147483647.0f64.is_i32_compatible());
+        assert!(!2147483648.0f64.is_i32_compatible());
+        assert!((-2147483648.0f64).is_i32_compatible());
+        assert!(!(-2147483649.0f64).is_i32_compatible());
+
+        // 2^31 is the f32 neighbour of i32::MAX; it must not be accepted.
+        assert!(!2147483648.0f32.is_i32_compatible());
+        assert!((-2147483648.0f32).is_i32_compatible());
+        assert!(16777216.0f32.is_i32_compatible());
+
+        for v in [0.5f64, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!v.is_i32_compatible(), "{v}");
+        }
+    }
+
+    #[test]
+    fn to_i32_truncates_and_saturates() {
+        assert_eq!(2.9f64.to_i32(), 2);
+        assert_eq!((-2.9f64).to_i32(), -2);
+        assert_eq!(1.0e300f64.to_i32(), i32::MAX);
+        assert_eq!((-1.0e300f64).to_i32(), i32::MIN);
+        assert_eq!(f64::NAN.to_i32(), 0);
+        assert_eq!(2147483648.0f32.to_i32(), i32::MAX);
+    }
 
     #[test]
     fn complex_f32_and_f64_are_both_supported() {
