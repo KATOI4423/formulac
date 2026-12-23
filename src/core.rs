@@ -1,10 +1,17 @@
-//! core.re
+//! core.rs
 //!
 //! Core mathematical traits and abstractions.
 //!
-//! This module defines the fundamental traits for real and complex
-//! number types, providing a common interface for mathematical
-//! operations across different numeric implementations.
+//! formulac parses, simplifies, differentiates and compiles formulas, but it
+//! does not implement any numerical algorithm itself. Every numerical result
+//! comes from the type `T` the formula is built for:
+//!
+//! - [`ComplexNum`] lists the operations a formula can perform (arithmetic and
+//!   the built-in functions). Their accuracy, branch cuts and handling of
+//!   special values are defined by the implementation.
+//! - [`Real`] lists only what formulac needs to analyse a formula: parsing
+//!   numeric literals, recognising integer exponents and derivative orders,
+//!   ordering literals, and the values of the built-in constants.
 
 use std::fmt::Debug;
 use std::ops::{
@@ -18,24 +25,43 @@ use num_traits::{
     Zero,
 };
 
-/// Provides common operations for real number types.
+/// The real part type of a [`ComplexNum`].
 ///
-/// This trait abstracts over floating-point types and defines
-/// basic conversions and compatibility checks.
+/// formulac does not compute with real numbers. This trait only provides what
+/// the parser and the simplifier need to analyse a formula:
+///
+/// - [`FromStr`] parses numeric literals. It receives only text that starts
+///   with a digit or `.` (for example `12`, `.5`, `1e-3`), never identifiers
+///   and never the imaginary unit (`3i` is passed as `3`). It should reject
+///   text it cannot parse completely.
+/// - [`PartialEq`], [`PartialOrd`], [`Zero`] and [`One`] classify literals
+///   (sign, zero, one) and order them canonically.
+/// - [`Real::from_i32`], [`Real::to_i32`] and [`Real::is_i32_compatible`]
+///   handle integer exponents (`powi`) and derivative orders.
+/// - The constant functions give the values of the built-in constants
+///   (`PI`, `E`, ...), so they are as precise as the type.
 pub trait Real: PartialEq + PartialOrd
-    + Neg<Output = Self>
-    + Add<Output = Self> + Sub<Output = Self>
-    + Mul<Output = Self>
     + FromStr + One + Zero
 {
     // Basic
-    /// Creates a value from an [`f64`].
-    fn from_f64(v: f64) -> Self;
+    /// Creates the value equal to `v`.
+    ///
+    /// The result must convert back to `v` with [`Real::to_i32`] whenever the
+    /// type can represent `v` exactly. formulac checks this before it stores an
+    /// integer exponent, so a type with a narrow mantissa (such as `f32`) may
+    /// round large values.
+    fn from_i32(v: i32) -> Self;
 
-    /// Converts the value to an [`i32`], using the implementation-defined conversion semantics.
+    /// Converts the value to an [`i32`].
+    ///
+    /// The fractional part is truncated toward zero, finite values outside the
+    /// `i32` range saturate to [`i32::MIN`] / [`i32::MAX`], and NaN and ±infinity
+    /// give `0`.
+    /// This is used for the exponent of `powi(x, n)`, whose `n` may be any value.
     fn to_i32(&self) -> i32;
 
-    /// Returns whether the value can be represented exactly as an [`i32`].
+    /// Returns whether the value is an integer in the `i32` range, so that
+    /// [`Real::to_i32`] returns it without any change.
     fn is_i32_compatible(&self) -> bool;
 
     // Constants
@@ -95,20 +121,15 @@ pub trait Real: PartialEq + PartialOrd
 
     /// Returns τ, equal to 2π.
     fn tau() -> Self;
-
-    // Others
-    /// Returns the magnitude.
-    fn abs(self) -> Self;
 }
 
 /// Macro rules to register `f64`, `f32` with the `Real`.
 macro_rules! impl_real {
     ($($t:ident), *) => { $( impl Real for $t {
-        fn from_f64(v: f64) -> Self {
+        fn from_i32(v: i32) -> Self {
             v as Self
         }
 
-        /// Convert to i32 **without** without checking.
         fn to_i32(&self) -> i32 {
             if !self.is_finite() {
                 return 0;
@@ -150,19 +171,42 @@ macro_rules! impl_real {
         fn pi() -> Self { std::$t::consts::PI }
         fn sqrt_2() -> Self { std::$t::consts::SQRT_2 }
         fn tau() -> Self { std::$t::consts::TAU }
-
-        // Others
-        fn abs(self) -> Self { $t::abs(self) }
     } )* };
 }
 
 impl_real!(f32, f64);
 
-/// Provides mathematical operations for complex number types.
+/// The value type of a formula: the operations a formula can perform.
 ///
-/// This trait abstracts over complex number implementations
-/// and defines trigonometric, hyperbolic, exponential,
-/// logarithmic, and other common operations.
+/// Each built-in function of the formula language calls the method of the
+/// same name (`sin(x)` calls [`ComplexNum::sin`], `x / y` calls
+/// [`ComplexNum::div`], `x ^ y` calls [`ComplexNum::powc`] or, for an integer
+/// exponent, [`ComplexNum::powi`]). formulac never re-implements these
+/// operations, so their accuracy, branch cuts and special values (division by
+/// zero, NaN, signed zeros) are exactly those of the implementation.
+///
+/// formulac also evaluates the same methods while simplifying, to fold
+/// constant subexpressions such as `sin(1)` or `2^0.5` at compile time.
+///
+/// The simplifier rewrites formulas with the identities of a field, without
+/// looking at values: `x * 0 → 0`, `x + 0 → x`, `x * 1 → x`, `x - x → 0`,
+/// `x / x → 1`, `0 / x → 0`, `x^0 → 1`, like terms are combined and
+/// `x / y` becomes `x * y^-1`. For finite values this matches the arithmetic
+/// of the type up to rounding, but for non-finite values and signed zeros the
+/// result can differ from calling the methods one by one (`x * 0` gives `0`
+/// even for `x = inf`). [`crate::expr::Expr::compile`] on the tree from
+/// [`crate::Builder::parse`] skips the simplifier, so it applies none of these
+/// identities (the compiler still uses Horner form and lowers `x * y^-1` to `x / y`).
+///
+/// Implementations must keep these identities, which formulac relies on when
+/// it rewrites a formula:
+///
+/// - `T::from(r)` equals `T::from_parts(r, T::Real::zero())`, and
+///   `re()` / `im()` return the parts given to `from_parts`.
+/// - `x.sin_cos()` equals `(x.sin(), x.cos())`.
+/// - `x.powi(n)` equals `x` multiplied by itself `n` times for `n > 0`,
+///   `T::one()` for `n == 0`, and `T::one().div(x.powi(-n))` for `n < 0`
+///   (up to rounding).
 pub trait ComplexNum: Debug + Clone + PartialEq + Sized
     + Neg<Output = Self>
     + Add<Output = Self> + Sub<Output = Self>
@@ -191,7 +235,13 @@ pub trait ComplexNum: Debug + Clone + PartialEq + Sized
     /// Returns the complex cosine.
     fn cos(self) -> Self;
     /// Returns the sine and cosine of the value as `(sin, cos)`.
-    fn sin_cos(self) -> (Self, Self);
+    ///
+    /// Used when a formula contains both `sin(u)` and `cos(u)` of the same `u`.
+    /// The default calls [`ComplexNum::sin`] and [`ComplexNum::cos`]; override
+    /// it when both can share intermediate results.
+    fn sin_cos(self) -> (Self, Self) {
+        (self.clone().sin(), self.cos())
+    }
     /// Returns the complex tangent.
     fn tan(self) -> Self;
     /// Returns the complex inverse sine.
@@ -233,7 +283,7 @@ pub trait ComplexNum: Debug + Clone + PartialEq + Sized
     // Others
     /// Returns the square root of the value.
     fn sqrt(self) -> Self;
-    /// Returns the magnitude as a real complex value.
+    /// Returns the magnitude `|z|`.
     fn abs(self) -> Self::Real;
     /// Returns the complex conjugate.
     fn conj(self) -> Self;
@@ -242,6 +292,8 @@ pub trait ComplexNum: Debug + Clone + PartialEq + Sized
     /// Raises the complex value to a complex power.
     fn powc(self, rhs: Self) -> Self;
     /// Raises the complex value to an integer power.
+    ///
+    /// `n` may be any `i32`, including negative values and [`i32::MIN`].
     fn powi(self, n: i32) -> Self;
 }
 
@@ -313,12 +365,24 @@ mod tests {
     }
 
     #[test]
+    fn from_i32_round_trips_through_to_i32() {
+        for v in [i32::MIN, -1, 0, 1, 16777217, i32::MAX] {
+            assert_eq!(f64::from_i32(v).to_i32(), v);
+            assert!(f64::from_i32(v).is_i32_compatible());
+        }
+        // f32 cannot hold 2^24 + 1; formulac checks the round trip before using it.
+        assert_ne!(f32::from_i32(16777217).to_i32(), 16777217);
+    }
+
+    #[test]
     fn to_i32_truncates_and_saturates() {
         assert_eq!(2.9f64.to_i32(), 2);
         assert_eq!((-2.9f64).to_i32(), -2);
         assert_eq!(1.0e300f64.to_i32(), i32::MAX);
         assert_eq!((-1.0e300f64).to_i32(), i32::MIN);
         assert_eq!(f64::NAN.to_i32(), 0);
+        assert_eq!(f64::INFINITY.to_i32(), 0);
+        assert_eq!(f64::NEG_INFINITY.to_i32(), 0);
         assert_eq!(2147483648.0f32.to_i32(), i32::MAX);
     }
 

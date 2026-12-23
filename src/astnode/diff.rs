@@ -166,7 +166,11 @@ impl<T: ComplexNum> AstNode<T> {
             FunctionKind::Exp   => Ok(dx * x.exp()),
             FunctionKind::Ln    => Ok(dx / x),
             FunctionKind::Log10 => Ok(dx * Self::Number { value: T::from(T::Real::log10_e()), span } / x),
-            FunctionKind::Sqrt  => Ok(dx * Self::Number { value: T::from(T::Real::from_f64(0.5)), span } / x.sqrt()),
+            FunctionKind::Sqrt  => {
+                // 1/2, computed by the type so that no `f64` value is involved.
+                let half = T::one().div(T::from(T::Real::from_i32(2)));
+                Ok(dx * Self::Number { value: half, span } / x.sqrt())
+            },
             FunctionKind::Abs   => Err(ParseError::InvalidFormula {
                 reason: "`abs(z)` is not differentiable in the complex domain".into(),
                 span,

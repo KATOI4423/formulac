@@ -470,7 +470,7 @@ impl<T: ComplexNum> AstNode<T> {
         let mut exp  = match exp.simplify() {
             Self::Number { value, span } => {
                 Self::Number {
-                    value: T::from(T::Real::from_f64(value.re().to_i32() as f64)),
+                    value: T::from(T::Real::from_i32(value.re().to_i32())),
                     span,
                 }
             },
@@ -505,7 +505,7 @@ impl<T: ComplexNum> AstNode<T> {
 
             // The exponent is stored as a `T`. Do not fold when `T::Real` cannot
             // hold it exactly (e.g. f32 above 2^24), or the exponent would change.
-            let folded = T::from(T::Real::from_f64(value as f64));
+            let folded = T::from(T::Real::from_i32(value));
             if !Self::is_i32_compatible(&folded) || folded.re().to_i32() != value {
                 break
             }

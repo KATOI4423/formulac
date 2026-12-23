@@ -8,7 +8,7 @@
 //! the types defined here.
 
 use num_traits::{
-    One, Zero,
+    Zero,
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -109,7 +109,7 @@ impl<T: ComplexNum> AstNode<T> {
     pub(crate) fn one(span: Span)  -> Self { Self::Number { value: T::one(), span } }
 
     pub(crate) fn is_neg_one(&self) -> bool {
-        matches!(self, Self::Number { value, .. } if value.im().is_zero() && value.re() == -T::Real::one())
+        matches!(self, Self::Number { value, .. } if value.im().is_zero() && value.re() == T::Real::from_i32(-1))
     }
 
     pub(crate) fn add(self, rhs: Self) -> Self {
@@ -180,7 +180,7 @@ impl<T: ComplexNum> AstNode<T> {
             kind: FunctionKind::Powi,
             args: vec![
                 Rc::new(self),
-                Rc::new(Self::Number { value: T::from_parts(T::Real::from_f64(n as f64), T::Real::zero()), span }),
+                Rc::new(Self::Number { value: T::from(T::Real::from_i32(n)), span }),
             ],
             span,
         }
@@ -298,12 +298,12 @@ impl<T: ComplexNum> std::ops::Neg for AstNode<T> { type Output = Self; fn neg(se
 #[allow(unused)]
 macro_rules! assert_astnode_eq {
     ($left:expr, $right:expr) => {{
-        fn inner<T: ComplexNum>(left: &AstNode<T>, right: &AstNode<T>) {
+        fn inner(left: &AstNode<num_complex::Complex<f64>>, right: &AstNode<num_complex::Complex<f64>>) {
             let epsilon = 1.0e-12;
             match (left, right) {
                 (AstNode::Number { value: lv, span: ls }, AstNode::Number { value: rv, span: rs }) => {
-                    assert!((lv.re() - rv.re()).abs() < T::Real::from_f64(epsilon));
-                    assert!((lv.im() - rv.im()).abs() < T::Real::from_f64(epsilon));
+                    assert!((lv.re - rv.re).abs() < epsilon);
+                    assert!((lv.im - rv.im).abs() < epsilon);
                     assert_eq!(ls, rs);
                 }
                 (AstNode::Argument { index: li, span: ls }, AstNode::Argument { index: ri, span: rs }) => {

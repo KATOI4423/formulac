@@ -55,6 +55,16 @@ impl MpFloat {
 
     /// Default precision (256 bits ≈ 77 significant decimal digits).
     pub const DEFAULT_PREC: u32 = 256;
+
+    /// Create a new instance with the default precision.
+    pub fn from_f64(value: f64) -> Self {
+        Self::with_prec(Self::DEFAULT_PREC, value)
+    }
+
+    /// Return the absolute value.
+    pub fn abs(self) -> Self {
+        Self { inner: self.inner.abs() }
+    }
 }
 
 // ─── Basic arithmetic operators ──────────────────────────────────────────────────────
@@ -144,8 +154,8 @@ use formulac::core::Real;
 impl Real for MpFloat {
     // ── Conversions ────────────────────────────────────────────────────────────────
 
-    fn from_f64(v: f64) -> Self {
-        Self::with_prec(Self::DEFAULT_PREC, v)
+    fn from_i32(v: i32) -> Self {
+        Self { inner: Float::with_val(Self::DEFAULT_PREC, v) }
     }
 
     fn to_i32(&self) -> i32 {
@@ -212,11 +222,6 @@ impl Real for MpFloat {
     fn frac_2_sqrt_pi() -> Self {
         let pi = Float::with_val(Self::DEFAULT_PREC, rug::float::Constant::Pi);
         Self { inner: Float::with_val(Self::DEFAULT_PREC, 2.0) / pi.sqrt() }
-    }
-
-    // ── Mathematical constants ────────────────────────────────────────────────────────────
-    fn abs(self) -> Self {
-        Self { inner: self.inner.abs() }
     }
 }
 
