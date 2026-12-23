@@ -435,15 +435,17 @@ impl ComplexNum for MpComplex {
 
     // ── Arithmetic operator ----------------------------------------------------------------
     fn div(self, rhs: Self) -> Self {
-        let hypot = MpFloat { inner: rhs.re.inner.clone().hypot(rhs.im.inner()) };
-        let re = self.re.clone() * rhs.re.clone() / hypot.clone() + self.im.clone() * rhs.im.clone() / hypot.clone();
-        let im = self.im * rhs.re / hypot.clone() - self.re * rhs.im / hypot;
-        Self { re, im }
+        // (a + bi) / (c + di) = ((ac + bd) + (bc - ad)i) / (c^2 + d^2)
+        // MPFR has a huge exponent range, so c^2 + d^2 does not overflow in practice.
+        let denom = rhs.re.clone() * rhs.re.clone() + rhs.im.clone() * rhs.im.clone();
+        let re = self.re.clone() * rhs.re.clone() + self.im.clone() * rhs.im.clone();
+        let im = self.im * rhs.re - self.re * rhs.im;
+        Self { re: re / denom.clone(), im: im / denom }
     }
 
     // ── Trigonometric functions ────────────────────────────────────────────────────────────
     fn sin(self) -> Self {
-        // sin(a + bi) = sin(a) cosh(b) + i cos(a) cosh(b)
+        // sin(a + bi) = sin(a) cosh(b) + i cos(a) sinh(b)
         let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
         Self {
             re: sin_a * cosh_b,
@@ -508,7 +510,7 @@ impl ComplexNum for MpComplex {
 
     }
     fn sin_cos(self) -> (Self, Self) {
-        // sin(a + bi) = sin(a) cosh(b) + i cos(a) cosh(b)
+        // sin(a + bi) = sin(a) cosh(b) + i cos(a) sinh(b)
         let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
         let sin = Self {
             re: sin_a.clone() * cosh_b.clone(),
@@ -664,14 +666,13 @@ impl ComplexNum for MpComplex {
     // ── Other functions ──────────────────────────────────────────────────────────────
     fn sqrt(self) -> Self {
         if self.im.is_zero() {
+            // On the real axis, keep the sign of the zero imaginary part (as C99 `csqrt`).
             if self.re.inner().is_sign_positive() {
-                return Self { re: MpFloat { inner: self.re.inner.sqrt() }, im: MpFloat::zero() };
-            } else if self.re.inner().is_sign_negative() {
-                return Self { re: MpFloat::zero(), im: MpFloat { inner: self.re.inner.sqrt() } };
-            } else if self.is_zero() {
-                return Self::zero();
+                return Self { re: MpFloat { inner: self.re.inner.sqrt() }, im: self.im };
             }
-            // Exceptional values (NaN) are handled below.
+            let mag = MpFloat { inner: (-self.re).inner.sqrt() };
+            let im = if self.im.inner().is_sign_negative() { -mag } else { mag };
+            return Self { re: MpFloat::zero(), im };
         }
 
         //  ________   _____________               _____________
@@ -691,7 +692,7 @@ impl ComplexNum for MpComplex {
         Self { re: MpFloat { inner: re }, im: MpFloat { inner: im } }
     }
     fn abs(self) -> MpFloat { MpFloat { inner: self.re.inner.hypot(self.im.inner()) } }
-    fn conj(self) -> Self { Self { re: self.im, im: self.re } }
+    fn conj(self) -> Self { Self { re: self.re, im: -self.im } }
 
     // ── Power functions ────────────────────────────────────────────────────────────────
     fn powc(self, rhs: Self) -> Self {
@@ -984,42 +985,41 @@ fn mp_complex_formula() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ⑤ High-precision demo: Precision comparison with f64
+// ⑤ High precision is kept end to end
 //
-// This test is not for verification but for high-precision demonstration.
-// It evaluates the same expression in both f64 and MpFloat, showing that MpFloat's result
-// is closer to the true value.
-//
-// Topic: e^π - π ≈ 19.999099979... (difference from Gelfond's constant)
+// formulac must not route values through `f64` (literals, built-in constants,
+// folded constants). These tests compare the 256-bit results with references
+// written to 60 significant digits, far beyond what `f64` can hold.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// e^π - π (Gelfond's constant minus π), 60 significant digits.
+const EXP_PI_MINUS_PI: &str = "19.9990999791894757672664429846690444960689368432251061724701";
+
+/// Asserts that the real part matches `reference` within `1e-55` and the imaginary part is zero.
+fn assert_high_precision(result: &MpComplex, reference: &str) {
+    let reference = Float::with_val(MpFloat::DEFAULT_PREC, Float::parse(reference).unwrap());
+    let diff = Float::with_val(MpFloat::DEFAULT_PREC, &result.re.inner - &reference).abs();
+    let tol = Float::with_val(MpFloat::DEFAULT_PREC, Float::parse("1e-55").unwrap());
+    assert!(diff < tol, "re = {}, reference = {reference}, diff = {diff}", result.re.inner);
+    assert!(result.im.is_zero(), "im = {}", result.im.inner);
+}
+
 #[test]
-fn mp_precision_demo_exp_pi_minus_pi() {
-    // Calculate exp(PI) - PI with MpFloat (256 bits)
-    let f_mp = Builder::<MpComplex, 0>::new("exp(PI) - PI", [])
+fn mp_high_precision_exp_pi_minus_pi() {
+    // Built-in constant and exp() are evaluated by the type at 256 bits.
+    let f = Builder::<MpComplex, 0>::new("exp(PI) - PI", [])
         .compile()
         .expect("compile failed");
-    let result_mp = to_f64(&f_mp.eval(&[]));
+    assert_high_precision(&f.eval(&[]), EXP_PI_MINUS_PI);
+}
 
-    // Same calculation with f64
-    let f_f64 = Builder::<Complex<f64>, 0>::new("exp(PI) - PI", [])
+#[test]
+fn mp_high_precision_literal_is_not_rounded_to_f64() {
+    // 0.1 is not representable in f64; the literal must be parsed by `MpFloat::from_str`.
+    let f = Builder::<MpComplex, 0>::new("0.1 * 3", [])
         .compile()
         .expect("compile failed");
-    let result_f64 = f_f64.eval(&[]);
-
-    // True value (high-precision reference)
-    let true_val = std::f64::consts::E.powf(std::f64::consts::PI) - std::f64::consts::PI;
-
-    // Both have equivalent precision within f64 range, but MpFloat has higher internal precision
-    println!("MpFloat result : {:.15}", result_mp.re);
-    println!("f64    result  : {:.15}", result_f64.re);
-    println!("Reference      : {:.15}", true_val);
-
-    // Precision check (agreement at f64 precision)
-    assert!((result_mp.re - true_val).abs() < 1e-12,
-        "MpFloat result {:.15} differs from reference {:.15}", result_mp.re, true_val);
-    assert!((result_f64.re - true_val).abs() < 1e-12,
-        "f64 result {:.15} differs from reference {:.15}", result_f64.re, true_val);
+    assert_high_precision(&f.eval(&[]), "0.3");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1033,4 +1033,102 @@ fn mp_undefined_derivative_returns_error() {
         .with_user_functions([func])
         .compile();
     assert!(result.is_err(), "should fail: derivative not registered");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ⑦ Accuracy of the sample `ComplexNum` implementation
+//
+// formulac only calls the `ComplexNum` methods; their numerical correctness is
+// the responsibility of the implementing type. These tests compare every
+// method of `MpComplex` with the `Complex<f64>` implementation, so a broken
+// sample implementation is caught here and not copied by users.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Points in all four quadrants, off the branch cuts of the inverse functions.
+const REF_POINTS: [(f64, f64); 8] = [
+    (1.5, -0.75), (-2.0, 0.5), (0.3, 0.4), (-0.7, -1.2),
+    (0.2, -3.0), (-5.0, -0.1), (4.0, 2.5), (-0.4, 0.9),
+];
+
+/// Asserts `|got - expected| <= 1e-12 * max(1, |expected|)`.
+fn assert_rel(got: Complex<f64>, expected: Complex<f64>, label: &str) {
+    let tol = 1e-12 * expected.norm().max(1.0);
+    let err = (got - expected).norm();
+    assert!(err <= tol, "{label}: got {got}, expected {expected} (err={err:e}, tol={tol:e})");
+}
+
+#[test]
+fn mp_complex_unary_methods_match_f64_reference() {
+    type Mp = fn(MpComplex) -> MpComplex;
+    type F64 = fn(Complex<f64>) -> Complex<f64>;
+    let methods: [(&str, Mp, F64); 18] = [
+        ("sin", ComplexNum::sin, ComplexNum::sin),
+        ("cos", ComplexNum::cos, ComplexNum::cos),
+        ("tan", ComplexNum::tan, ComplexNum::tan),
+        ("asin", ComplexNum::asin, ComplexNum::asin),
+        ("acos", ComplexNum::acos, ComplexNum::acos),
+        ("atan", ComplexNum::atan, ComplexNum::atan),
+        ("sinh", ComplexNum::sinh, ComplexNum::sinh),
+        ("cosh", ComplexNum::cosh, ComplexNum::cosh),
+        ("tanh", ComplexNum::tanh, ComplexNum::tanh),
+        ("asinh", ComplexNum::asinh, ComplexNum::asinh),
+        ("acosh", ComplexNum::acosh, ComplexNum::acosh),
+        ("atanh", ComplexNum::atanh, ComplexNum::atanh),
+        ("exp", ComplexNum::exp, ComplexNum::exp),
+        ("ln", ComplexNum::ln, ComplexNum::ln),
+        ("log10", ComplexNum::log10, ComplexNum::log10),
+        ("sqrt", ComplexNum::sqrt, ComplexNum::sqrt),
+        ("conj", ComplexNum::conj, ComplexNum::conj),
+        ("neg", |z: MpComplex| -z, |z: Complex<f64>| -z),
+    ];
+    for (name, mp_fn, f64_fn) in methods {
+        for (re, im) in REF_POINTS {
+            let got = to_f64(&mp_fn(mp(re, im)));
+            let expected = f64_fn(Complex::new(re, im));
+            assert_rel(got, expected, &format!("{name}({re}{im:+}i)"));
+        }
+    }
+}
+
+#[test]
+fn mp_complex_other_methods_match_f64_reference() {
+    for (re, im) in REF_POINTS {
+        let (z, mz) = (Complex::new(re, im), mp(re, im));
+
+        let abs = ComplexNum::abs(mz.clone()).inner().to_f64();
+        assert_rel(Complex::new(abs, 0.0), Complex::new(ComplexNum::abs(z), 0.0), "abs");
+
+        let (s, c) = ComplexNum::sin_cos(mz.clone());
+        assert_rel(to_f64(&s), ComplexNum::sin(z), "sin_cos.0");
+        assert_rel(to_f64(&c), ComplexNum::cos(z), "sin_cos.1");
+
+        for n in [-3, -2, -1, 0, 1, 2, 3, 7] {
+            assert_rel(to_f64(&ComplexNum::powi(mz.clone(), n)), ComplexNum::powi(z, n), &format!("powi({z}, {n})"));
+        }
+
+        for (wre, wim) in REF_POINTS {
+            let (w, mw) = (Complex::new(wre, wim), mp(wre, wim));
+            assert_rel(to_f64(&ComplexNum::div(mz.clone(), mw.clone())), ComplexNum::div(z, w), &format!("{z} / {w}"));
+            assert_rel(to_f64(&(mz.clone() * mw.clone())), z * w, &format!("{z} * {w}"));
+            assert_rel(to_f64(&ComplexNum::powc(mz.clone(), mw.clone())), ComplexNum::powc(z, w), &format!("{z} ^ {w}"));
+        }
+    }
+}
+
+#[test]
+fn mp_complex_sqrt_on_real_axis_follows_sign_of_zero() {
+    // sqrt(-4 + 0i) = 2i, sqrt(-4 - 0i) = -2i (C99 csqrt)
+    assert_eq!(to_f64(&ComplexNum::sqrt(mp(-4.0, 0.0))), Complex::new(0.0, 2.0));
+    assert_eq!(to_f64(&ComplexNum::sqrt(mp(-4.0, -0.0))), Complex::new(0.0, -2.0));
+    assert_eq!(to_f64(&ComplexNum::sqrt(mp(4.0, 0.0))), Complex::new(2.0, 0.0));
+}
+
+#[test]
+fn mp_division_through_formula() {
+    let f = Builder::<MpComplex, 2>::new("x / y + 1 / x", ["x", "y"])
+        .compile()
+        .expect("compile failed");
+    let (x, y) = (Complex::new(1.5, -0.75), Complex::new(-2.0, 0.5));
+    let result = to_f64(&f.eval(&[mp(x.re, x.im), mp(y.re, y.im)]));
+    assert_rel(result, x / y + x.inv(), "x / y + 1 / x");
 }
