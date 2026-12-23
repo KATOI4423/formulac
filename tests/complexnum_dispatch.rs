@@ -10,10 +10,12 @@
 //!   `sin_cos`, `x / y` and `1 / x` as `div`, integer powers as `powi`);
 //! - constant subexpressions are evaluated once while compiling, not on every
 //!   evaluation;
-//! - the result is bitwise identical to evaluating with `Complex<f64>` itself.
+//! - the result is bitwise identical to evaluating with `Complex<f64>` itself;
+//! - a value type that is not `Send` / `Sync` can be compiled and evaluated.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::ops::{Add, Mul, Neg, Sub};
 
 use formulac::Builder;
@@ -43,40 +45,47 @@ fn calls(expected: &[(&'static str, usize)]) -> BTreeMap<&'static str, usize> {
 }
 
 /// `Complex<f64>` that counts the `ComplexNum` methods called on it.
+///
+/// The raw-pointer marker makes it neither `Send` nor `Sync`, which also checks
+/// that formulac compiles formulas for value types that are not thread-safe.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Counted(C);
+struct Counted(C, PhantomData<*const ()>);
+
+impl Counted {
+    fn wrap(z: C) -> Self { Self(z, PhantomData) }
+}
 
 impl Neg for Counted {
     type Output = Self;
-    fn neg(self) -> Self { record("neg"); Self(-self.0) }
+    fn neg(self) -> Self { record("neg"); Self::wrap(-self.0) }
 }
 impl Add for Counted {
     type Output = Self;
-    fn add(self, rhs: Self) -> Self { record("add"); Self(self.0 + rhs.0) }
+    fn add(self, rhs: Self) -> Self { record("add"); Self::wrap(self.0 + rhs.0) }
 }
 impl Sub for Counted {
     type Output = Self;
-    fn sub(self, rhs: Self) -> Self { record("sub"); Self(self.0 - rhs.0) }
+    fn sub(self, rhs: Self) -> Self { record("sub"); Self::wrap(self.0 - rhs.0) }
 }
 impl Mul for Counted {
     type Output = Self;
-    fn mul(self, rhs: Self) -> Self { record("mul"); Self(self.0 * rhs.0) }
+    fn mul(self, rhs: Self) -> Self { record("mul"); Self::wrap(self.0 * rhs.0) }
 }
 impl From<f64> for Counted {
-    fn from(v: f64) -> Self { Self(C::from(v)) }
+    fn from(v: f64) -> Self { Self::wrap(C::from(v)) }
 }
 impl Zero for Counted {
-    fn zero() -> Self { Self(C::zero()) }
+    fn zero() -> Self { Self::wrap(C::zero()) }
     fn is_zero(&self) -> bool { self.0.is_zero() }
 }
 impl One for Counted {
-    fn one() -> Self { Self(C::one()) }
+    fn one() -> Self { Self::wrap(C::one()) }
 }
 
 /// Delegates a method to the `Complex<f64>` implementation and records the call.
 macro_rules! delegate {
     ($($name:ident),* $(,)?) => { $(
-        fn $name(self) -> Self { record(stringify!($name)); Self(ComplexNum::$name(self.0)) }
+        fn $name(self) -> Self { record(stringify!($name)); Self::wrap(ComplexNum::$name(self.0)) }
     )* };
 }
 
@@ -85,14 +94,14 @@ impl ComplexNum for Counted {
 
     fn re(&self) -> f64 { self.0.re }
     fn im(&self) -> f64 { self.0.im }
-    fn from_parts(re: f64, im: f64) -> Self { Self(C::new(re, im)) }
+    fn from_parts(re: f64, im: f64) -> Self { Self::wrap(C::new(re, im)) }
 
-    fn div(self, rhs: Self) -> Self { record("div"); Self(ComplexNum::div(self.0, rhs.0)) }
+    fn div(self, rhs: Self) -> Self { record("div"); Self::wrap(ComplexNum::div(self.0, rhs.0)) }
 
     fn sin_cos(self) -> (Self, Self) {
         record("sin_cos");
         let (s, c) = ComplexNum::sin_cos(self.0);
-        (Self(s), Self(c))
+        (Self::wrap(s), Self::wrap(c))
     }
 
     delegate!(
@@ -102,8 +111,8 @@ impl ComplexNum for Counted {
     );
 
     fn abs(self) -> f64 { record("abs"); ComplexNum::abs(self.0) }
-    fn powc(self, rhs: Self) -> Self { record("powc"); Self(ComplexNum::powc(self.0, rhs.0)) }
-    fn powi(self, n: i32) -> Self { record("powi"); Self(ComplexNum::powi(self.0, n)) }
+    fn powc(self, rhs: Self) -> Self { record("powc"); Self::wrap(ComplexNum::powc(self.0, rhs.0)) }
+    fn powi(self, n: i32) -> Self { record("powi"); Self::wrap(ComplexNum::powi(self.0, n)) }
 }
 
 const X: C = Complex::new(0.7, -0.3);
@@ -117,7 +126,7 @@ fn eval_calls(formula: &str) -> BTreeMap<&'static str, usize> {
     let plain = Builder::<C, 2>::new(formula, ["x", "y"]).compile().unwrap();
 
     take_calls(); // discard what compiling (constant folding) called
-    let result = counted.eval(&[Counted(X), Counted(Y)]).0;
+    let result = counted.eval(&[Counted::wrap(X), Counted::wrap(Y)]).0;
     let calls = take_calls();
 
     let expected = plain.eval(&[X, Y]);
@@ -197,6 +206,6 @@ fn constant_subexpressions_are_evaluated_while_compiling() {
     assert_eq!(compile_calls.get("sin"), Some(&1), "{compile_calls:?}");
     assert_eq!(compile_calls.get("exp"), Some(&1), "{compile_calls:?}");
 
-    f.eval(&[Counted(X)]);
+    f.eval(&[Counted::wrap(X)]);
     assert_eq!(take_calls(), calls(&[("add", 1)]));
 }

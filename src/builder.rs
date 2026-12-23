@@ -237,8 +237,6 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
     /// - This function does not evaluate immediately; instead, it produces
     ///   a reusable compiled structure for efficient repeated evaluation.
     pub fn compile(&self) -> Result<CompiledFormula<T, N>, ParseError>
-    where
-        T: Send + Sync + 'static,
     {
         let program = self.build_tokens()?;
 
@@ -295,8 +293,6 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         (CompiledFormula<T, N>, CompiledFormula<T, N>),
         ParseError,
     >
-    where
-        T: Send + Sync + 'static,
     {
         let variable = variable.as_ref();
         let idx = self.get_argument_index(variable)
@@ -356,8 +352,6 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         CompiledFormula<T, N>,
         Vec<CompiledFormula<T, N>>,
     ), ParseError>
-    where
-        T: Send + Sync + 'static,
     {
         let astnode = self.build_astnode()?;
         let original_program = astnode.clone().compile();

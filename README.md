@@ -113,7 +113,7 @@ This is particularly useful when working with:
 
 This design separates expression processing from numerical implementation. `formulac` uses the operations provided by the `ComplexNum` implementation without managing the underlying numerical representation or guaranteeing its precision.
 
-For full details, see `crate::core::Complex`.
+For full details, see the documentation of `formulac::core::ComplexNum` and `formulac::core::Real`.
 
 ### Registering a Custom Function
 
@@ -387,14 +387,10 @@ Notes:
   - For small types (e.g., `Complex<f64>`), this is negligible.
   - For large types, this trades performance for flexibility.
 
-- `Builder::compile()` requires:
-
-```rust,ignore
-T: Send + Sync + 'static
-```
-
+- Thread safety follows `T`:
   - The compiled program owns its data (constants, user functions) behind an `Arc`.
-  - `CompiledFormula` is therefore `Send + Sync` and can be shared across threads.
+  - `CompiledFormula<T, N>` is `Send + Sync` when `T` is, and can then be shared across threads.
+  - `T` itself does not have to be `Send` or `Sync`; such a formula is simply used on one thread.
   - The only mutable state is the `Scratch` buffer: give each thread its own.
 
 ### Available mathematical constants
