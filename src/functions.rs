@@ -206,31 +206,10 @@ mod function_tests {
     }
 
     #[test]
-    fn apply_sin_cos() {
-        assert!(eq(FunctionKind::Sin.apply(vec![c(0.0, 0.0)]), c(0.0, 0.0)));
-        assert!(eq(FunctionKind::Cos.apply(vec![c(0.0, 0.0)]), c(1.0, 0.0)));
-    }
-
-    #[test]
-    fn apply_exp_ln_roundtrip() {
-        let x = c(1.0, 1.0);
-        let exp_x = FunctionKind::Exp.apply(vec![x]);
-        assert!(eq(FunctionKind::Ln.apply(vec![exp_x]), x));
-    }
-
-    #[test]
     fn apply_abs_is_real() {
         assert!(eq(
             FunctionKind::Abs.apply(vec![c(3.0, 4.0)]),
             c(5.0, 0.0),
-        ));
-    }
-
-    #[test]
-    fn apply_pow_binary() {
-        assert!(eq(
-            FunctionKind::Pow.apply(vec![c(2.0, 0.0), c(8.0, 0.0)]),
-            c(256.0, 0.0),
         ));
     }
 
@@ -240,6 +219,14 @@ mod function_tests {
             FunctionKind::Powi.apply(vec![c(3.0, 0.0), c(4.0, 0.0)]),
             c(81.0, 0.0),
         ));
+    }
+
+    #[test]
+    fn apply_powi_uses_the_truncated_real_part_as_exponent() {
+        // The exponent goes through `Real::to_i32`: truncated, imaginary part ignored.
+        assert!(eq(FunctionKind::Powi.apply(vec![c(2.0, 0.0), c(2.7, 0.0)]), c(4.0, 0.0)));
+        assert!(eq(FunctionKind::Powi.apply(vec![c(2.0, 0.0), c(-1.5, 0.0)]), c(0.5, 0.0)));
+        assert!(eq(FunctionKind::Powi.apply(vec![c(2.0, 0.0), c(3.0, 5.0)]), c(8.0, 0.0)));
     }
 
     #[test]

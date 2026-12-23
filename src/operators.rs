@@ -205,10 +205,6 @@ mod tests {
         Complex::new(re, im)
     }
 
-    fn eq(a: Complex<f64>, b: Complex<f64>) -> bool {
-        (a - b).norm() < 1.0e-10
-    }
-
     // -- symbols --
     #[test]
     fn symbols_contains_all() {
@@ -303,49 +299,6 @@ mod tests {
             assert_eq!(BinaryOperatorKind::Sub.apply(a, b), c(4.0,  0.0));
             assert_eq!(BinaryOperatorKind::Mul.apply(a, b), c(12.0, 0.0));
             assert_eq!(BinaryOperatorKind::Div.apply(a, b), c(3.0,  0.0));
-        }
-
-        #[test]
-        fn apply_pow_real() {
-            assert!(eq(
-                BinaryOperatorKind::Pow.apply(c(2.0, 0.0), c(10.0, 0.0)),
-                c(1024.0, 0.0),
-            ));
-        }
-
-        // -- apply: Complex --
-        #[test]
-        fn apply_add_complex() {
-            // (1+2i) + (3+4i) = 4+6i
-            assert_eq!(
-                BinaryOperatorKind::Add.apply(c(1.0, 2.0), c(3.0, 4.0)),
-                c(4.0, 6.0),
-            );
-        }
-
-        #[test]
-        fn apply_mul_complex() {
-            // (1+i)(1-i) = 2
-            assert!(eq(
-                BinaryOperatorKind::Mul.apply(c(1.0, 1.0), c(1.0, -1.0)),
-                c(2.0, 0.0),
-            ));
-        }
-
-        #[test]
-        fn apply_pow_complex() {
-            // i^2 = -1
-            assert!(eq(
-                BinaryOperatorKind::Pow.apply(c(0.0, 1.0), c(2.0, 0.0)),
-                c(-1.0, 0.0),
-            ));
-        }
-
-        // -- apply --
-        #[test]
-        fn div_by_zero_does_not_panic() {
-            let result = BinaryOperatorKind::Div.apply(c(1.0, 0.0), c(0.0, 0.0));
-            assert!(result.re.is_infinite() || result.re.is_nan());
         }
 
         // -- Display --

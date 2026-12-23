@@ -2,9 +2,6 @@
 //!
 //! Test-only analysis: how often does the same subexpression occur
 //! more than once, and how often do `sin(u)` and `cos(u)` share the same `u`?
-//!
-//! Run the report with:
-//!   cargo test --lib duplicates::tests::report -- --nocapture
 
 #[cfg(test)]
 use crate::astnode::AstNode;
@@ -31,18 +28,6 @@ impl<T: ComplexNum> AstNode<T> {
             Self::FunctionCall { args, .. } | Self::UserFunctionCall { args, .. } => {
                 out.push(self);
                 args.iter().for_each(|a| a.collect_inner_nodes(out));
-            }
-        }
-    }
-
-    /// Number of nodes in the tree, leaves included.
-    pub(crate) fn node_count(&self) -> usize {
-        match self {
-            Self::Number { .. } | Self::Argument { .. } => 1,
-            Self::UnaryOperator { expr, .. } | Self::Derivative { expr, .. } => 1 + expr.node_count(),
-            Self::BinaryOperator { left, right, .. } => 1 + left.node_count() + right.node_count(),
-            Self::FunctionCall { args, .. } | Self::UserFunctionCall { args, .. } => {
-                1 + args.iter().map(|a| a.node_count()).sum::<usize>()
             }
         }
     }
@@ -122,32 +107,5 @@ mod tests {
     fn no_pair_when_arguments_differ() {
         assert_eq!(parse("sin(x) + cos(x + 1)").sin_cos_pairs(), 0);
         assert_eq!(parse("A*exp(-lam*x) + B").sin_cos_pairs(), 0);
-    }
-
-    /// Prints a table for the formulas used in the benchmarks.
-    #[test]
-    fn report() {
-        let formulas = [
-            "x + 1",
-            "x*x + 2*x + 1",
-            "sin(x) + cos(x) + exp(x)",
-            "((x + 1) * (x - 1)) / (x * x + 2)",
-            "a0 + a1*x + a2*x^2 + a3*x^3 + a4*x^4",
-            "A*sin(w*x + phy) + B*cos(w*x + phy)",
-            "A*exp(-lam*x) + B",
-            "diff(x^2, x)",
-            "diff(sin(x), x)",
-            "diff(exp(x^2+3*x+1), x)",
-            "diff(sin(cos(x)), x)",
-            "diff(x^10 + x^5 + x^2, x)",
-        ];
-        println!("{:<44} {:>6} {:>10} {:>10} {:>9}", "formula", "nodes", "dup groups", "dup nodes", "sin/cos");
-        for f in formulas {
-            let ast = parse(f);
-            let dups = ast.duplicate_subtrees();
-            // Nodes that sharing could remove: (occurrences - 1) * size, upper bound.
-            let removable: usize = dups.iter().map(|(n, c)| (c - 1) * n.node_count()).sum();
-            println!("{:<44} {:>6} {:>10} {:>10} {:>9}", f, ast.node_count(), dups.len(), removable, ast.sin_cos_pairs());
-        }
     }
 }
