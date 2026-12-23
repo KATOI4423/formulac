@@ -600,6 +600,22 @@ mod compile_test {
     }
 
     #[test]
+    fn test_name_resolution_order() {
+        let two = Complex::new(2.0, 0.0);
+        // An argument hides a built-in constant of the same name.
+        let f = Builder::new("E + 1", ["E"]).compile().unwrap();
+        assert_eq!(f.eval(&[two]), Complex::new(3.0, 0.0));
+
+        // An argument hides a user constant of the same name.
+        let f = Builder::new("x", ["x"]).with_constants([("x", Complex::new(5.0, 0.0))]).compile().unwrap();
+        assert_eq!(f.eval(&[two]), two);
+
+        // A user constant replaces a built-in constant of the same name.
+        let f = Builder::<Complex<f64>, 0>::new("E", []).with_constants([("E", Complex::new(5.0, 0.0))]).compile().unwrap();
+        assert_eq!(f.eval(&[]), Complex::new(5.0, 0.0));
+    }
+
+    #[test]
     fn test_argument() {
         let f = Builder::new("x", ["x"])
             .compile().unwrap();

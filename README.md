@@ -417,6 +417,16 @@ Notes:
 | `SQRT_2` | `√2` | Square root of 2 |
 | `TAU` | `2 * π` | Full circle in radians |
 
+The values are provided by the `Real` implementation of the number type, so they are as precise as the type.
+
+If a name is used for more than one thing, it is resolved in this order:
+a numeric literal (including the imaginary unit `i`), `diff`, an argument given to `Builder::new`,
+a constant given to `Builder::with_constants`, a built-in constant, a built-in function,
+then a user-defined function. For example, `Builder::new("E + 1", ["E"])`
+uses the argument `E`, and `with_constants([("E", ...)])` replaces the built-in `E`.
+`i` and `diff` cannot be used as argument names, and a user-defined function named like
+a built-in function (e.g. `sin`) is never called.
+
 ### Available unary operators
 
 | String | Function | Description |

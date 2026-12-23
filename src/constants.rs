@@ -63,16 +63,17 @@ impl<T: ComplexNum> Constants<T>
         self.map.contains_key(key.as_ref())
     }
 
-    /// Retrieves a reference to the value of a constant by name.
+    /// Returns the value of the constant `key`.
+    ///
+    /// A constant inserted into this table takes precedence over the built-in
+    /// constant of the same name (see [`Constants::symbols`]), so inserting
+    /// `"E"` replaces Euler's number for formulas that use this table.
     pub fn get<S>(&self, key: S) -> Option<T>
     where
         S: AsRef<str>,
-        T: Clone + From<T::Real>,
     {
-        if let Some(v) = Self::resolve_builtin(key.as_ref()) {
-            return Some(v)
-        }
-        self.map.get(key.as_ref()).cloned()
+        let key = key.as_ref();
+        self.map.get(key).cloned().or_else(|| Self::resolve_builtin(key))
     }
 
     /// Clears all constants from the table.
@@ -126,10 +127,7 @@ macro_rules! define_builtin_constants {
 
         impl<T: ComplexNum> Constants<T> {
             /// Helper to build builtin constants
-            fn resolve_builtin(name: &str) -> Option<T>
-            where
-                T: From<T::Real>,
-            {
+            fn resolve_builtin(name: &str) -> Option<T> {
                 match name {
                     $( $name => Some(T::from(T::Real::$func())), )*
                     _ => None,
@@ -186,6 +184,15 @@ mod tests {
         assert_eq!(pi.re, std::f64::consts::PI);
         assert_eq!(pi.im, 0.0);
         assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn test_inserted_constant_overrides_builtin() {
+        let mut c = Constants::<Complex<f64>>::new();
+        assert_eq!(c.get("E"), Some(Complex::from(std::f64::consts::E)));
+        c.insert("E", Complex::new(5.0, 0.0));
+        assert_eq!(c.get("E"), Some(Complex::new(5.0, 0.0)));
+        assert_eq!(c.get("PI"), Some(Complex::from(std::f64::consts::PI)));
     }
 
     #[test]

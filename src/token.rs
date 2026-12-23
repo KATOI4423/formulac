@@ -138,13 +138,19 @@ impl<T: ComplexNum> Token<T> {
     /// Classifies a `Lexeme` into a `Token`.
     ///
     /// Resolution order:
-    /// 1. Numeric literal or constant
+    /// 1. Numeric literal
     /// 2. Differential operator
     /// 3. Function argument
-    /// 4. Operator symbol (unary/binary disambiguation deferred to parser)
-    /// 5. Built-in function
-    /// 6. User-defined function
-    /// 7. Parentheses and comma
+    /// 4. Constant (user-defined first, then built-in)
+    /// 5. Operator symbol (unary/binary disambiguation deferred to parser)
+    /// 6. Built-in function
+    /// 7. User-defined function
+    /// 8. Parentheses and comma
+    ///
+    /// Arguments come before constants, so a name given to [`crate::Builder::new`]
+    /// refers to the argument even if a constant has the same name. The names
+    /// `i` (the imaginary unit) and `diff` cannot be used as arguments, and a
+    /// user-defined function cannot replace a built-in function of the same name.
     pub(crate) fn try_from(
         lexeme: &Lexeme,
         args: &[&str],
@@ -155,12 +161,11 @@ impl<T: ComplexNum> Token<T> {
         let text = lexeme.text();
         let span = lexeme.span();
 
-        // 1. Number or constant
+        // 1. Numeric literal
         // Imaginary literals first, so `from_str` never receives the text `3i`
         // (a lenient parser could read it as `3`).
         if let Some(value) = Self::parse_imaginary(text)
             .or_else(|| Self::parse_real(text))
-            .or_else(|| constants.get(text))
         {
             return Ok(Token::Number { value, span });
         }
@@ -175,23 +180,28 @@ impl<T: ComplexNum> Token<T> {
             return Ok(Token::Argument { index, span });
         }
 
-        // 4. Operator (unary/binary disambiguation deferred to AstNode parser)
+        // 4. Constant
+        if let Some(value) = constants.get(text) {
+            return Ok(Token::Number { value, span });
+        }
+
+        // 5. Operator (unary/binary disambiguation deferred to AstNode parser)
         if let Ok(kind) = OperatorKind::from_str(text)
         {
             return Ok(Token::Operator { kind, span });
         }
 
-        // 5. Built-in function
+        // 6. Built-in function
         if let Ok(kind) = FunctionKind::from_str(text) {
             return Ok(Token::Function { kind, span });
         }
 
-        // 6. User-defined function
+        // 7. User-defined function
         if let Some(func) = users.get(text) {
             return Ok(Token::UserFunction { func: func.clone(), span });
         }
 
-        // 7. Structural tokens
+        // 8. Structural tokens
         match text {
             "(" => Ok(Token::LParen { span }),
             ")" => Ok(Token::RParen { span }),
@@ -371,6 +381,19 @@ mod token_tests {
                 Token::Number { value, .. } => assert_eq!(value, expected, "{text}"),
                 other => panic!("{text}: expected Number, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn test_argument_shadows_constants() {
+        let users = UserFnTable::new();
+        let constants = Constants::<Complex<f64>>::from([("x", Complex::new(5.0, 0.0))]);
+        for (name, args) in [("x", ["x"]), ("E", ["E"]), ("PI", ["PI"])] {
+            let lex = Lexeme::new(name, 0..name.len());
+            assert!(
+                matches!(Token::try_from(&lex, &args, &constants, &users).unwrap(), Token::Argument { index: 0, .. }),
+                "{name} must refer to the argument",
+            );
         }
     }
 
