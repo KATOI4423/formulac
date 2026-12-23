@@ -310,10 +310,19 @@ macro_rules! impl_complex {
 
         fn sin(self) -> Self { <Self as num_complex::ComplexFloat>::sin(self) }
         fn cos(self) -> Self { <Self as num_complex::ComplexFloat>::cos(self) }
-        fn sin_cos(self) -> (Self, Self) { (
-                <Self as num_complex::ComplexFloat>::sin(self),
-                <Self as num_complex::ComplexFloat>::cos(self),
-        ) }
+        fn sin_cos(self) -> (Self, Self) {
+            // Same expressions as `Complex::sin` / `Complex::cos` in num-complex 0.4,
+            // so the results are identical (apart from the sign of a NaN), but
+            // sin(re), cos(re), sinh(im), cosh(im) are computed once.
+            //   sin(a + bi) = sin(a) cosh(b) + i cos(a) sinh(b)
+            //   cos(a + bi) = cos(a) cosh(b) - i sin(a) sinh(b)
+            let (sin_re, cos_re) = (self.re.sin(), self.re.cos());
+            let (sinh_im, cosh_im) = (self.im.sinh(), self.im.cosh());
+            (
+                Self::new(sin_re * cosh_im, cos_re * sinh_im),
+                Self::new(cos_re * cosh_im, -sin_re * sinh_im),
+            )
+        }
         fn tan(self) -> Self { <Self as num_complex::ComplexFloat>::tan(self) }
         fn asin(self) -> Self { <Self as num_complex::ComplexFloat>::asin(self) }
         fn acos(self) -> Self { <Self as num_complex::ComplexFloat>::acos(self) }
@@ -384,6 +393,41 @@ mod tests {
         assert_eq!(f64::INFINITY.to_i32(), 0);
         assert_eq!(f64::NEG_INFINITY.to_i32(), 0);
         assert_eq!(2147483648.0f32.to_i32(), i32::MAX);
+    }
+
+    /// Values covering all quadrants, both zeros, large arguments and non-finite values.
+    fn special_values() -> Vec<f64> {
+        vec![0.0, -0.0, 0.5, -0.5, 1.0, -2.0, 3.0, 20.0, -700.0, 711.0, 1.0e300, -1.0e-300,
+             f64::INFINITY, f64::NEG_INFINITY, f64::NAN]
+    }
+
+    /// Same bits, or both NaN: the sign of a NaN produced from `inf * 0` may
+    /// differ between optimisation levels, which is not a numerical difference.
+    fn same64(a: Complex<f64>, b: Complex<f64>) -> bool {
+        let same = |x: f64, y: f64| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+        same(a.re, b.re) && same(a.im, b.im)
+    }
+
+    fn same32(a: Complex<f32>, b: Complex<f32>) -> bool {
+        let same = |x: f32, y: f32| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+        same(a.re, b.re) && same(a.im, b.im)
+    }
+
+    #[test]
+    fn sin_cos_is_identical_to_sin_and_cos() {
+        for re in special_values() {
+            for im in special_values() {
+                let z = Complex::new(re, im);
+                let (s, c) = ComplexNum::sin_cos(z);
+                assert!(same64(s, ComplexNum::sin(z)), "sin({z}): {s} != {}", ComplexNum::sin(z));
+                assert!(same64(c, ComplexNum::cos(z)), "cos({z}): {c} != {}", ComplexNum::cos(z));
+
+                let z = Complex::new(re as f32, im as f32);
+                let (s, c) = ComplexNum::sin_cos(z);
+                assert!(same32(s, ComplexNum::sin(z)), "sin({z}): {s} != {}", ComplexNum::sin(z));
+                assert!(same32(c, ComplexNum::cos(z)), "cos({z}): {c} != {}", ComplexNum::cos(z));
+            }
+        }
     }
 
     #[test]
