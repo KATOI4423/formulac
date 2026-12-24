@@ -624,6 +624,15 @@ mod compile_test {
     }
 
     #[test]
+    fn unicode_argument_and_constant_names_work() {
+        let f = Builder::new("π * ω", ["ω"])
+            .with_constants([("π", std::f64::consts::PI)])
+            .compile().unwrap();
+        let result = f.eval(&[c(0.5, 0.0)]);
+        assert_eq!(result, Complex::new(std::f64::consts::FRAC_PI_2, 0.0));
+    }
+
+    #[test]
     fn test_addition() {
         let f = Builder::new("x + y", ["x", "y"])
             .compile().unwrap();

@@ -126,7 +126,7 @@ impl<'a> Lexeme<'a> {
     fn parse_lexeme_size(start: &char, parser: &mut LexemeParser<'a>) -> usize {
         match start {
             '0'..='9' | '.' => Self::parse_number(parser),
-            'a'..='z' | 'A'..='Z' | '_' => Self::parse_ident(parser),
+            ch if ch.is_alphabetic() || *ch == '_' => Self::parse_ident(parser),
             _ => parser.chars.next().unwrap().1.len_utf8(),
         }
     }
@@ -345,5 +345,26 @@ mod tests {
         assert_eq!(lex_texts("x+3 y-2"), vec!["x", "+", "3", "y", "-", "2"]);
         // Edge case: consecutive signs
         assert_eq!(lex_texts("x+-y"), vec!["x", "+", "-", "y"]);
+    }
+
+    #[test]
+    fn unicode_identifiers() {
+        assert_eq!(lex_texts("αβ + θ1"), ["αβ", "+", "θ1"]);
+    }
+
+    #[test]
+    fn non_alphabetic_symbols_stay_single_char() {
+        assert_eq!(lex_texts("√3 + 2"), ["√", "3", "+", "2"]);
+        assert_eq!(lex_texts("∑n"), ["∑", "n"]);
+    }
+
+    #[test]
+    fn unicode_spans_are_byte_offsets() {
+        let lexemes = from("αβ + x");
+        let spans = [0..4, 5..6, 7..8].map(|r| r.into());
+
+        for (lexeme, span) in lexemes.iter().zip(spans) {
+            assert_eq!(lexeme.span(), span);
+        }
     }
 }
