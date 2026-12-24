@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::lexer::Span;
 
 /// Errors that can occur while parsing, simplifying, or differentiating a formula.
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq)]
 pub enum ParseError {
     /// Unknown lexeme found.
@@ -98,6 +99,7 @@ pub enum ParseError {
 }
 
 /// Errors that can occur while initializing a user-defined function.
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq)]
 pub enum InitializeError
 {
