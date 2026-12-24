@@ -478,24 +478,16 @@ impl<T: ComplexNum> AstNode<T> {
         };
 
         // (x^a)^b → x^(a*b) is valid only when both a and b are integers.
-        loop {
-            // Normalize the exponent to an integer.
-            let Self::Number { value: exp_value, .. } = &exp else {
-                break
-            };
-            let exp_i32 = exp_value.re().to_i32();
-
-            let Self::FunctionCall {
+        while let Self::Number { value: exp_value, .. } = &exp
+            && let Self::FunctionCall {
                 kind: FunctionKind::Powi,
                 args,
                 ..
-            } = &base else {
-                break
-            };
-
-            let Self::Number{ value: inner_exp, span } = Self::unwrap_rc(args[1].clone()) else {
-                break
-            };
+            } = &base
+            && let Self::Number { value: inner_exp, span } = Self::unwrap_rc(args[1].clone())
+        {
+            // Normalize the exponent to an integer.
+            let exp_i32 = exp_value.re().to_i32();
             let inner_exp = inner_exp.re().to_i32();
 
             // not fold when (a * b) is not within i32-range.
