@@ -16,7 +16,7 @@ use std::ops::Range;
 /// purely imaginary value.
 pub const IMAGINARY_UNIT: char = 'i';
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A half-open byte range within the source expression.
 ///
 /// `start` is inclusive and `end` is exclusive. The indices correspond to

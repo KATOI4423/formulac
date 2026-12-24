@@ -8,7 +8,7 @@ use crate::lexer::Span;
 
 /// Errors that can occur while parsing, simplifying, or differentiating a formula.
 #[non_exhaustive]
-#[derive(Debug, Error, PartialEq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum ParseError {
     /// Unknown lexeme found.
     #[error("Unknown: {str} at {span}")]
@@ -100,7 +100,7 @@ pub enum ParseError {
 
 /// Errors that can occur while initializing a user-defined function.
 #[non_exhaustive]
-#[derive(Debug, Error, PartialEq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum InitializeError
 {
     #[error("Mismatched number of derivatives ({number}): expected {expected}")]
