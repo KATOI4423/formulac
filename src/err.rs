@@ -95,17 +95,6 @@ pub enum ParseError {
         /// The source text supplied as the derivative order.
         order: String,
     },
-
-    /// The argument index of function, derivate is out of range
-    #[error("Argument Index for {func} at {span} is out of range: {idx}")]
-    OutOfRange {
-        /// The function whose argument index is out of range.
-        func: String,
-        /// The zero-based argument index that was requested.
-        idx: usize,
-        /// The source span associated with the invalid access.
-        span: Span,
-    },
 }
 
 /// Errors that can occur while initializing a user-defined function.
