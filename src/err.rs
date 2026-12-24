@@ -1,6 +1,13 @@
 //! err.rs
 //!
+//! Error types used throughout the library.
 //!
+//! This module defines errors that can occur during formula parsing,
+//! simplification, differentiation, and user-defined function initialization.
+//!
+//! - [`ParseError`] represents errors encountered while processing formulas.
+//! - [`InitializeError`] represents errors encountered when initializing
+//!   user-defined functions.
 
 use thiserror::Error;
 
