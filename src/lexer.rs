@@ -1,15 +1,13 @@
-//! lexer.rs
+//! Source positions ([`Span`]) and the imaginary unit of the formula language.
 //!
-//! This module provides a simple lexical analyzer (lexer) for mathematical expressions.
-//! It splits an input string into a sequence of `Lexeme`s, each representing a
-//! continuous piece of text with its corresponding position in the original string.
+//! The lexer itself is internal: it splits an input string into lexemes, each a
+//! continuous piece of text with its position in the original string.
 //!
 //! The lexer handles identifiers, numeric literals (including decimal, scientific
 //! notation, and imaginary unit), and single-character operators or punctuation.
 
 use std::ops::Range;
 
-/// Constant char representing an imaginary unit
 /// The character used to denote the imaginary unit in numeric literals.
 ///
 /// For example, `3i` is lexed as a single numeric lexeme representing a
@@ -75,7 +73,7 @@ struct LexemeParser<'a> {
     pub(crate) chars: CharIter<'a>,
 }
 
-/// Represents a single lexeme etracted from the input string.
+/// Represents a single lexeme extracted from the input string.
 ///
 /// A `Lexeme` stores a text slice and its span (start..end indices) within
 /// the original input string.
@@ -155,7 +153,7 @@ impl<'a> Lexeme<'a> {
     /// Parses a numeric literal starting at `start_idx`.
     ///
     /// Supports integers, decimals, scientific notation, and the imaginary unit.
-    /// Not support inf / NaN.
+    /// `inf` and `NaN` are not numeric literals.
     ///
     /// # Returns
     ///
@@ -179,7 +177,7 @@ impl<'a> Lexeme<'a> {
                     true
                 },
                 IMAGINARY_UNIT => {
-                    // imaginary unit meens the end of number token
+                    // the imaginary unit ends a number token
                     let (_, ch) = parser.chars.next().unwrap();
                     size += ch.len_utf8();
                     break;
@@ -213,11 +211,11 @@ pub(crate) type Lexemes<'a> = Vec<Lexeme<'a>>;
 ///
 /// # Arguments
 ///
-/// * `input` - THe input string to lex.
+/// * `input` - The input string to lex.
 ///
 /// # Returns
 ///
-/// A `VecDeque` of lexemes representing identifiers, numbers, and single-character tokens..
+/// A `Vec` of lexemes representing identifiers, numbers, and single-character tokens.
 pub(crate) fn from<'a>(input: &'a str) -> Lexemes<'a> {
     let mut lexemes = Lexemes::default();
     let mut parser = LexemeParser {

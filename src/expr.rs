@@ -1,5 +1,3 @@
-//! # expr.rs
-//!
 //! Read-only access to the expression tree of a parsed formula.
 //!
 //! [`Builder::parse`](crate::Builder::parse) returns an [`Expr`], an owned

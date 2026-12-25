@@ -142,7 +142,7 @@ impl<T: ComplexNum> AstNode<T> {
     /// | `cosh(x)`  | `dx * sinh(x)`                      |
     /// | `tanh(x)`  | `dx / cosh(x)^2`                    |
     /// | `asinh(x)` | `dx / sqrt(x^2 + 1)`                |
-    /// | `acosh(x)` | `dx / (sqrt(x-1) * sqrt(x+1)`       |
+    /// | `acosh(x)` | `dx / (sqrt(x-1) * sqrt(x+1))`      |
     /// | `atanh(x)` | `dx / (1 - x^2)`                    |
     /// | `exp(x)`   | `dx * exp(x)`                       |
     /// | `ln(x)`    | `dx / x`                            |

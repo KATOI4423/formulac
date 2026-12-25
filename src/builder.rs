@@ -1,6 +1,5 @@
-//! # builder.rs
-//!
-//! This module provides structures and utilities for building function object.
+//! [`Builder`] parses a formula and compiles it into a [`CompiledFormula`],
+//! which is evaluated with a reusable [`Scratch`] buffer.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -31,8 +30,9 @@ use crate::token::{
 ///
 /// A `Builder` stores the expression text, the names of its arguments,
 /// user-provided constants, and user-defined functions. The configuration is
-/// consumed by [`Builder::compile`] or one of the derivative compilation
-/// methods to produce a reusable [`CompiledFormula`].
+/// read by [`Builder::compile`] or one of the derivative compilation
+/// methods to produce a reusable [`CompiledFormula`], and the builder can be
+/// compiled again or changed afterwards.
 ///
 /// `N` is the number of arguments accepted by the resulting compiled formula.
 /// Argument values are supplied to [`CompiledFormula::eval`] in the same order
@@ -40,8 +40,8 @@ use crate::token::{
 ///
 /// # Type Parameters
 ///
-/// * `T` - The complex scalar type used for the real and imaginary components of
-///   complex values.
+/// * `T` - The value type of the formula, such as `num_complex::Complex<f64>`;
+///   see [`ComplexNum`].
 /// * `N` - The number of named arguments in the formula.
 pub struct Builder<T: ComplexNum, const N: usize>
 {
@@ -60,9 +60,9 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
     /// to configure the builder before calling `compile`.
     ///
     /// # Parameters
-    /// - `formula`: A string slice containing the mathematical expression to compile.
-    /// - `arg_names`: A slice of argument names (`&str`) that the formula depends on.
-    ///   These will be used as placeholders for input values in the compiled closure.
+    /// - `formula`: the mathematical expression to compile.
+    /// - `arg_names`: the argument names. Their order is the order of the values
+    ///   passed to [`CompiledFormula::eval`].
     ///
     /// # Returns
     /// A new `Builder` instance with default constants and user-defined functions.
@@ -280,13 +280,14 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
     /// can be called multiple times with different argument values without
     /// re-parsing the formula with `eval()`.
     ///
-    /// # Returns
-    /// On success, returns a structure: CompiledFormula:
+    /// # Errors
+    /// Returns a [`ParseError`] if the formula cannot be parsed, if a name given to
+    /// the builder could never be used ([`ParseError::NameConflict`]), or if a
+    /// `diff(...)` in the formula cannot be differentiated.
     ///
-    /// - The structure takes a slice of complex argument values corresponding to `arg_names`.
-    /// - Returns `Complex<f64>` if evaluation succeeds.
-    ///
-    /// On failure, returns an error enum describing the parsing or compilation error.
+    /// # Panics
+    /// If a user-defined function panics when it is called with constant
+    /// arguments while simplifying (see [`UserFn`]).
     ///
     /// # Example
     /// ```rust
@@ -455,7 +456,7 @@ pub struct Scratch<T: ComplexNum> {
 }
 
 impl<T: ComplexNum> Scratch<T> {
-    /// Creates a scratch buffer with room for `capacity` intermediate values.
+    /// Creates a scratch buffer with room for `size` intermediate values.
     ///
     /// A buffer that is too small is safe: it grows on demand during evaluation.
     /// Prefer [`CompiledFormula::new_scratch`] to get the right size automatically.
@@ -515,8 +516,8 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
 
     /// Creates a [`Scratch`] sized for this formula.
     ///
-    /// Equivalent to `Scratch::new` with this formula's maximum stack depth, so the
-    /// first call to [`eval_with_scratch`](Self::eval_with_scratch) does not allocate.
+    /// It has room for this formula's maximum stack depth, so the first call to
+    /// [`eval_with_scratch`](Self::eval_with_scratch) does not allocate.
     /// Create one per thread.
     pub fn new_scratch(&self) -> Scratch<T> {
         Scratch::new(self.program.stack_size())
@@ -535,7 +536,8 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// follow the semantics of `T` (`NaN` / `inf` for `f64`).
     ///
     /// # Panics
-    /// Only if a user-defined function panics; the panic is propagated unchanged.
+    /// Only if a user-defined function or a method of `T` panics; the panic is
+    /// propagated unchanged.
     ///
     /// # Examples
     /// ```rust
@@ -570,7 +572,8 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// The computed value (see [`eval`](Self::eval) for error semantics).
     ///
     /// # Panics
-    /// Only if a user-defined function panics. The `scratch` stays usable afterwards.
+    /// Only if a user-defined function or a method of `T` panics. The `scratch`
+    /// stays usable afterwards.
     ///
     /// # Examples
     /// ```rust
@@ -987,9 +990,9 @@ mod compile_test {
         let f = Builder::new("x^3 + powi(x, -2)", ["x"]).compile().unwrap();
         let x = Complex::new(1.2, -0.7);
         let ret = f.eval(&[x]);
-        let expexted = x * x * x + (x * x).inv();
-        assert_abs_diff_eq!(ret.re, expexted.re);
-        assert_abs_diff_eq!(ret.im, expexted.im);
+        let expected = x * x * x + (x * x).inv();
+        assert_abs_diff_eq!(ret.re, expected.re);
+        assert_abs_diff_eq!(ret.im, expected.im);
     }
 
     #[test]

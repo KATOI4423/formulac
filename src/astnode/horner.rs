@@ -23,7 +23,7 @@ use crate::functions::FunctionKind;
 use crate::lexer::Span;
 use crate::operators::BinaryOperatorKind;
 
-/// Minimum nunber of terms with `k >= 1` required to apply the transformation.
+/// Minimum number of terms with `k >= 1` required to apply the transformation.
 const MIN_POLY_TERMS: usize = 2;
 
 /// Minimum highest degree required to apply the transformation.
@@ -104,7 +104,7 @@ impl<T: ComplexNum> AstNode<T> {
             .expect("an addition chain has at least two terms")
     }
 
-    /// Builds `( ( (c_n * x^g + c_m) * x^g' + ...) * x&k_min)` from `dgree -> coefficient`.
+    /// Builds `( ( (c_n * x^g + c_m) * x^g' + ...) * x^k_min)` from `degree -> coefficient`.
     fn build_horner(poly: BTreeMap<i32, Self>, var: usize, span: Span) -> Self {
         let x = Self::Argument { index: var, span };
         let mut it = poly.into_iter().rev(); // highest degree first
@@ -198,7 +198,7 @@ impl<T: ComplexNum> AstNode<T> {
         Some((coeff, k))
     }
 
-    /// Picks the argument with the most `k >= 1` terms, if the cahin is worth rewriting.
+    /// Picks the argument with the most `k >= 1` terms, if the chain is worth rewriting.
     fn pick_variable(terms: &[Self]) -> Option<usize> {
         let mut candidates = Vec::new();
         for t in terms {

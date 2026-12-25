@@ -236,16 +236,16 @@ impl<T: ComplexNum> AstNode<T> {
             (Self::BinaryOperator { kind: ak, left: al, right: ar, .. }, Self::BinaryOperator { kind: bk, left: bl, right: br, .. })
                 => ak == bk && al.structurally_eq(bl) && ar.structurally_eq(br),
             (Self::FunctionCall { kind: ak, args: aa, .. }, Self::FunctionCall { kind: bk, args: ba, .. })
-                => ak == bk && Self::args_structually_eq(aa, ba),
+                => ak == bk && Self::args_structurally_eq(aa, ba),
             (Self::UserFunctionCall { func: af, args: aa, .. }, Self::UserFunctionCall { func: bf, args: ba, .. })
-                => af.same_fn(bf) && Self::args_structually_eq(aa, ba),
+                => af.same_fn(bf) && Self::args_structurally_eq(aa, ba),
             (Self::Derivative { expr: ae, var: av, order: ao, .. }, Self::Derivative { expr: be, var: bv, order: bo, .. })
                 => av == bv && ao == bo && ae.structurally_eq(be),
             _ => false,
         }
     }
 
-    fn args_structually_eq(a: &[Rc<Self>], b: &[Rc<Self>]) -> bool {
+    fn args_structurally_eq(a: &[Rc<Self>], b: &[Rc<Self>]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.structurally_eq(y))
     }
 
@@ -273,8 +273,8 @@ impl<T: ComplexNum> AstNode<T> {
     /// Total order on trees by structure only, ignoring every `span`.
     ///
     /// Consistent with [`Self::structurally_eq`]: two trees compare `Equal`
-    /// exactly when `structually_eq` returns `true` (NaN literals aside, which
-    /// are never `structually_eq` but compare `Equal` to each other here).
+    /// exactly when `structurally_eq` returns `true` (NaN literals aside, which
+    /// are never `structurally_eq` but compare `Equal` to each other here).
     /// Used to put the factors of a product into a canonical order.
     pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
         match (self, other) {

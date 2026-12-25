@@ -7,15 +7,19 @@
 //! - Parse and evaluate expressions containing real and imaginary numbers.
 //! - Use built-in operators, constants, and mathematical functions.
 //! - Register your own constants and functions.
+//! - Differentiate symbolically with `diff(f, x)` or [`Builder::compile_with_derivative`].
 //! - Compile expressions into reusable [`CompiledFormula`]s for repeated evaluation without re-parsing.
+//! - Inspect the parsed expression tree with [`Builder::parse`] and [`Expr`].
 //!
-//! Internally, expressions are first tokenized into lexeme,
-//! then converted to an AST using the Shunting-Yard algorithm,
-//! and finally compiled into Reverse Polish Notation (RPN) stack operations
-//! for fast repeated execution.
+//! Internally, a formula is split into lexemes, parsed into an abstract syntax
+//! tree with the shunting-yard algorithm, simplified, and compiled into a
+//! sequence of stack (Reverse Polish Notation) instructions for fast repeated
+//! evaluation.
 //!
 //! ## Feature Highlights
-//! - **Complex number support** using [`num_complex::Complex<f64>`]
+//! - **Generic number type**: any type implementing [`core::ComplexNum`];
+//!   `num_complex::Complex<f64>` and `Complex<f32>` work out of the box.
+//!   formulac does not compute anything itself: every operation calls a method of the type.
 //! - **User-defined functions and constants**
 //! - **Variables and arguments**
 //! - **Operator precedence** and parentheses handling

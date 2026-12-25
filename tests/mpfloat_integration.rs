@@ -237,7 +237,7 @@ pub struct MpComplex {
 
 impl MpComplex {
     /// Returns the set `(re.sin(), re.cos(), im.sinh(), im.cosh())`
-    fn inner_trignometric(self) -> (MpFloat, MpFloat, MpFloat, MpFloat) {
+    fn inner_trigonometric(self) -> (MpFloat, MpFloat, MpFloat, MpFloat) {
         let (sin, cos) = self.re.inner.sin_cos(Float::new(MpFloat::DEFAULT_PREC));
         let (sinh, cosh) = self.im.inner.sinh_cosh(Float::new(MpFloat::DEFAULT_PREC));
         (MpFloat { inner: sin }, MpFloat { inner: cos }, MpFloat { inner: sinh }, MpFloat { inner: cosh })
@@ -451,7 +451,7 @@ impl ComplexNum for MpComplex {
     // ── Trigonometric functions ────────────────────────────────────────────────────────────
     fn sin(self) -> Self {
         // sin(a + bi) = sin(a) cosh(b) + i cos(a) sinh(b)
-        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trigonometric();
         Self {
             re: sin_a * cosh_b,
             im: cos_a * sinh_b,
@@ -459,7 +459,7 @@ impl ComplexNum for MpComplex {
     }
     fn cos(self) -> Self {
         // cos(a + bi) = cos(a) cosh(b) - i sin(a) sinh(b)
-        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trigonometric();
         Self {
             re: cos_a * cosh_b,
             im: -(sin_a * sinh_b),
@@ -516,7 +516,7 @@ impl ComplexNum for MpComplex {
     }
     fn sin_cos(self) -> (Self, Self) {
         // sin(a + bi) = sin(a) cosh(b) + i cos(a) sinh(b)
-        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trignometric();
+        let (sin_a, cos_a, sinh_b, cosh_b) = self.inner_trigonometric();
         let sin = Self {
             re: sin_a.clone() * cosh_b.clone(),
             im: cos_a.clone() * sinh_b.clone(),
@@ -533,7 +533,7 @@ impl ComplexNum for MpComplex {
     fn sinh(self) -> Self {
         // sinh(z) = (exp(z) - exp(-z)) / 2 = sinh(x) cos(y) + i cosh(x) sin(y)
         let w = Self { re: self.im, im: self.re };
-        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trignometric(w);
+        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trigonometric(w);
         Self {
             re: sinh_x * cos_y,
             im: cosh_x * sin_y,
@@ -542,7 +542,7 @@ impl ComplexNum for MpComplex {
     fn cosh(self) -> Self {
         // cosh(z) = (exp(z) + exp(-z)) / 2 = cosh(x) cos(y) + i sinh(x) sin(y)
         let w = Self { re: self.im, im: self.re };
-        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trignometric(w);
+        let (sin_y, cos_y, sinh_x, cosh_x) = Self::inner_trigonometric(w);
         Self {
             re: cosh_x * cos_y,
             im: sinh_x * sin_y,

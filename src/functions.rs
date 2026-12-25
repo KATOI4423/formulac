@@ -1,7 +1,5 @@
-//! # functions.rs
-//!
-//! This module defines built-in mathematical functions used in expressions,
-//! and custom functions at runtime, which can be used in expression parsing and evaluation.
+//! Functions that formulas can call: the built-in functions ([`FunctionKind`])
+//! and user-defined functions ([`UserFn`]).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -220,6 +218,15 @@ type FuncType<T> = dyn Fn(&mut Drain<'_, T>) -> T + Send + Sync;
 ///
 /// The function and all registered derivatives are required to be thread-safe
 /// so that a compiled formula can be evaluated concurrently.
+///
+/// The function should be pure (the same arguments always give the same
+/// value): when every argument of a call is a constant, such as in `f(2)`,
+/// [`Builder::compile`](crate::Builder::compile) calls the function once and
+/// replaces the call by its value. A panic in such a call comes out of
+/// `compile`.
+///
+/// Derivatives are not registered in the builder, so their names are used
+/// only for display, and they do not have to be unique.
 #[derive(Clone)]
 pub struct UserFn<T: ComplexNum>
 {

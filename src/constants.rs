@@ -1,5 +1,3 @@
-//! # constants.rs
-//!
 //! Mathematical constants used in formula parsing.
 //!
 //! This module provides a centralized store of predefined mathematical constants

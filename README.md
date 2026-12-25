@@ -17,8 +17,8 @@ It supports complex number types, user-defined functions, and higher-order deriv
   - Users can choose the numerical implementation and precision appropriate for their applications.
 
 - **Const-generic API**
-  - Function argument arity is encoded in the type system (`Builder<T, N>`).
-  - Eliminates runtime argument length checks and enables compile-time optimization.
+  - The number of formula arguments is part of the type (`Builder<T, N>`), so `eval` takes `&[T; N]`.
+  - No run-time check of the number of arguments is needed.
 
 - **Reverse Polish Notation (RPN)**
   - Converts infix expressions to RPN using the Shunting-Yard algorithm.
@@ -50,10 +50,10 @@ It supports complex number types, user-defined functions, and higher-order deriv
 
 ## Usage
 
-Add to your `Cargo.toml`:
+Add `formulac` and `num-complex` (the examples use its `Complex` type) to your project:
 
 ```bash
-cargo add formulac
+cargo add formulac num-complex@0.4
 ```
 
 ### Basic Example
@@ -113,7 +113,9 @@ This is particularly useful when working with:
 
 This design separates expression processing from numerical implementation. `formulac` uses the operations provided by the `ComplexNum` implementation without managing the underlying numerical representation or guaranteeing its precision.
 
-For full details, see the documentation of `formulac::core::ComplexNum` and `formulac::core::Real`.
+For full details, see the documentation of [`formulac::core::ComplexNum`](https://docs.rs/formulac/latest/formulac/core/trait.ComplexNum.html) and [`formulac::core::Real`](https://docs.rs/formulac/latest/formulac/core/trait.Real.html).
+
+Because of Rust's orphan rule, `ComplexNum` cannot be implemented for `num_complex::Complex<YourReal>` outside this crate. Wrap your complex type in a newtype instead; `tests/mpfloat_integration.rs` has a complete example built on an arbitrary-precision float.
 
 ### Registering a Custom Function
 
@@ -157,14 +159,14 @@ fn main() {
 
 `formulac` can represent **derivative expressions** in the AST.
 
-Built-in mathematical functions (e.g. `sin`, `cos`, `exp`, `ln`, …) already have derivative rules, but **user-defined functions require the user to explicitly register their derivative form**.
+Built-in mathematical functions (e.g. `sin`, `cos`, `exp`, `ln`, …) already have derivative rules, except `abs` and `conj`, which are not complex-differentiable. **User-defined functions require the user to explicitly register their derivative form**.
 
-If no derivative is provided, `diff(...)` will result in an error at compile time (during `compile()`).
+If no derivative is provided, `diff(...)` makes `compile()` and `parse()` return `ParseError::DerivativeUndefined`. A part of the formula that does not use the variable has the derivative 0, even if it contains `abs`, `conj` or such a function (`diff(abs(y) * x, x)` is `abs(y)`).
 
 **Note on Differential Order:**
 
 - Only integer-order derivatives are supported; fractional derivatives are not allowed.
-- The maximum allowed order is `i8::MAX` (127). Attempting to compute a derivative higher than this will result in a runtime error.
+- The order must be an integer literal from 1 to `i8::MAX` (127). Any other order makes `compile()` and `parse()` return `ParseError::InvalidDerivativeOrder`.
 
 ### Differentiation Example
 
@@ -496,7 +498,6 @@ The `formulac` crate provides benchmarks using the Criterion crate to measure bo
 
 - Criterion is a dev-dependency, so benchmarks are only available in development builds.
 - :warning: Some benchmarks (e.g., 1000 nested operations) may take longer to run.
-- Benchmarks require the `criterion` crate as a dev-dependency and are intended for development/testing purposes only.
 
 ### Benchmark Source
 

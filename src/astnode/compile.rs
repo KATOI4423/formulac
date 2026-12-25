@@ -159,7 +159,7 @@ struct TrigTerm<'a, T: ComplexNum> {
 }
 
 impl<T: ComplexNum> AstNode<T> {
-    /// Compiles the AST into a flat sequence of postfix `Token`s.
+    /// Compiles the AST into a flat sequence of postfix `Instruction`s.
     pub(crate) fn compile(self) -> Program<T> {
         let ast = self.horner();
         let mut code = Vec::new();
@@ -531,7 +531,7 @@ mod stack_size_tests {
     }
 
     #[test]
-    fn test_calc_stack_size_optimized_divition() {
+    fn test_calc_stack_size_optimized_division() {
         // a * b^(-1) => a / b
         assert_stack_size(
             &[

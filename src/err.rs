@@ -1,5 +1,3 @@
-//! err.rs
-//!
 //! Error types used throughout the library.
 //!
 //! This module defines errors that can occur during formula parsing,

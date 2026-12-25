@@ -1041,7 +1041,7 @@ mod astnode_tests {
         let result = stack.pop().unwrap();
 
         assert!(result.structurally_eq(&exp));
-        // result.span() is same as args's.
+        // result.span() is the same as the argument's.
         assert_ne!(result.span(), exp.span());
         assert_eq!(result.span(), Span::from(9..10));
     }

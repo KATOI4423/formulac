@@ -1,7 +1,5 @@
-//! # operators.rs
-//!
-//! This module defines unary and binary operators used in mathematical expressions.
-//! It provides enums for operator kinds, precedence information, and application logic.
+//! Operators of the formula language: the operator symbols ([`OperatorKind`]) and
+//! the unary and binary operators of the expression tree.
 
 use std::str::FromStr;
 

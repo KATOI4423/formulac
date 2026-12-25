@@ -1,5 +1,3 @@
-//! core.rs
-//!
 //! Core mathematical traits and abstractions.
 //!
 //! formulac parses, simplifies, differentiates and compiles formulas, but it
@@ -185,6 +183,10 @@ impl_real!(f32, f64);
 /// operations, so their accuracy, branch cuts and special values (division by
 /// zero, NaN, signed zeros) are exactly those of the implementation.
 ///
+/// The implementations for `num_complex::Complex<f32>` and `Complex<f64>` call
+/// num-complex, except [`ComplexNum::sin_cos`], which evaluates the same
+/// expressions as num-complex once for both results.
+///
 /// formulac also evaluates the same methods while simplifying, to fold
 /// constant subexpressions such as `sin(1)` or `2^0.5` at compile time.
 ///
@@ -214,7 +216,8 @@ pub trait ComplexNum: Debug + Clone + PartialEq + Sized
     + From<Self::Real>
     + One + Zero
 {
-    /// Floating-point type
+    /// The type of the real and imaginary parts, returned by [`re`](Self::re),
+    /// [`im`](Self::im) and [`abs`](Self::abs).
     type Real: Real;
 
     // Basic

@@ -7,7 +7,9 @@
 //! - [`parser`]: Shunting-Yard parsing from [`Lexeme`]s into an [`AstNode`] tree
 //! - [`simplify`]: Constant folding and algebraic simplification
 //! - [`diff`]: Symbolic differentiation
-//! - [`compile`]: Compilation into a flat postfix [`Token`] sequence
+//! - [`horner`]: Rewriting polynomials into Horner form before compilation
+//! - [`duplicates`]: Finding repeated subexpressions (used by tests)
+//! - [`compile`]: Compilation into a flat postfix [`Instruction`](compile::Instruction) sequence
 
 pub(crate) mod compile;
 pub(crate) mod core;
