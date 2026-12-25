@@ -18,10 +18,11 @@ macro_rules! operator_kind {
         ///
         /// Each variant corresponds to one of the operators recognized by
         /// the expression parser.
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
         pub enum OperatorKind {
             $(
-                #[doc = "An operator represented by the corresponding expression symbol."]
+                #[doc = concat!("`", $symbol, "`")]
                 $kind
             ), *
         }
@@ -70,7 +71,7 @@ macro_rules! unary_operator_kind {
         /// Represents a unary operator in a mathematical expression.
         ///
         /// Appears as a node kind in the expression tree of a parsed formula.
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum UnaryOperatorKind {
             $($(#[$meta])* $name),*
@@ -133,7 +134,7 @@ macro_rules! binary_operators {
         /// Represents a binary operator in a mathematical expression.
         ///
         /// Appears as a node kind in the expression tree of a parsed formula.
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum BinaryOperatorKind {
             $($(#[$meta])* $name),*

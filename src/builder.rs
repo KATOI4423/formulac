@@ -87,13 +87,14 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         }
     }
 
-    /// Sets the constants for the builder.
+    /// Adds named constants, which the formula can refer to by name.
     ///
-    /// Constants can be referenced in the formula by name.
-    /// This method allows you to provide a pre-configured `Constants` table.
+    /// A constant named like a built-in constant (such as `E`) replaces it, and
+    /// calling this again adds to the constants given earlier, replacing those
+    /// of the same name. An argument hides a constant of the same name.
     ///
     /// # Parameters
-    /// - `constants`: A `Constants` instance containing named constants.
+    /// - `constants`: pairs of a name and a value.
     ///
     /// # Returns
     /// The `Builder` instance with the updated constants, allowing method chaining.
@@ -121,13 +122,16 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         self
     }
 
-    /// Sets the user-defined functions for the builder.
+    /// Adds user-defined functions, which the formula can call by name.
     ///
-    /// User-defined functions allow you to extend the formula parser with custom operations.
-    /// This method allows you to provide a pre-configured list of `UserFn`.
+    /// Calling this again adds to the functions given earlier; a function with
+    /// the same name as an earlier one replaces it. A function named like an
+    /// argument, a constant or a built-in function could never be called, so
+    /// [`parse`](Self::parse) and [`compile`](Self::compile) reject it with
+    /// [`ParseError::NameConflict`].
     ///
     /// # Parameters
-    /// - `user_functions`: A list of `UserFn` instance containing custom functions.
+    /// - `user_functions`: the functions to add.
     ///
     /// # Returns
     /// The `Builder` instance with the updated user-defined functions, allowing method chaining.
@@ -632,10 +636,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
 
 #[cfg(test)]
 mod compile_test {
-    use crate::functions::{
-        Arity,
-        UserFn,
-    };
+    use crate::functions::UserFn;
     use crate::operators::BinaryOperatorKind;
 
     use super::*;

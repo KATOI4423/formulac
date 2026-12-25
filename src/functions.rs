@@ -13,47 +13,16 @@ use crate::core::{
 };
 use crate::err::InitializeError;
 
-/// A trait representing a callable mathematical function.
+/// Evaluates a built-in or user-defined function.
 ///
-/// This trait is implemented by types that can be called with a fixed number
-/// of arguments and return a `T` result. It is used in the AST
-/// for evaluating both built-in functions (like `sin`, `cos`, `pow`) and
-/// user-defined functions.
-///
-/// # Methods
-///
-/// - `apply(&self, args: FunctionArgs<T>) -> T`
-///   Evaluates the function with the given arguments. The length of `args`
-///   must match the function's arity.
-///
-/// - `arity(&self) -> usize`
-///   Returns the number of arguments the function expects.
-pub trait FunctionCall<T: ComplexNum>: Apply<T> + Arity {}
-
-impl<T: ComplexNum, U> FunctionCall<T> for U
-where
-    U: Apply<T> + Arity,
-{}
-
-/// Provides evaluation of a mathematical function.
-///
-/// Implementors receive their arguments as a vector of complex values and
-/// return the resulting complex value. The expected number of arguments is
-/// described separately by [`Arity::arity`].
-///
-/// Implementations are used by the expression evaluator for both built-in
-/// and user-defined functions.
-pub trait Apply<T: ComplexNum>
+/// Used by the simplifier to evaluate calls whose arguments are all constants.
+pub(crate) trait Apply<T: ComplexNum>
 {
     /// Evaluates the function with the given arguments.
+    ///
+    /// # Panics
+    /// If `arg` does not contain exactly as many values as the function takes.
     fn apply(&self, arg: Vec<T>) -> T;
-}
-
-/// Describes the number of arguments accepted by a mathematical function.
-pub trait Arity
-{
-    /// Returns the number of arguments this function expects.
-    fn arity(&self) -> usize;
 }
 
 macro_rules! count_args {
@@ -69,10 +38,14 @@ macro_rules! functions {
         apply: |$( $arg:ident ),+| $body:expr
     }, )*) => {
         /// Represents a built-in mathematical function.
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        ///
+        /// Each function calls the method of [`ComplexNum`] of the same name,
+        /// except `pow`, which calls [`ComplexNum::powc`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
         pub enum FunctionKind {
             $(
-                #[doc = "A built-in mathematical function."]
+                #[doc = concat!("`", $name, "(", stringify!($($arg),+), ")`")]
                 $variant,
             )*
         }
@@ -94,6 +67,13 @@ macro_rules! functions {
                 &[$( $name, )*]
             }
 
+            /// Returns the number of arguments the function takes.
+            pub fn arity(&self) -> usize {
+                match self {
+                    $( Self::$variant => count_args!($($arg),+), )*
+                }
+            }
+
             #[inline(always)]
             fn pop_array<T: ComplexNum, const N: usize>(stack: &mut Vec<T>) -> [T; N] {
                 let base = stack.len() - N;
@@ -109,15 +89,6 @@ macro_rules! functions {
                         let [$($arg),+] = Self::pop_array::<T, N>(stack);
                         stack.push($body);
                     } )*
-                }
-            }
-        }
-
-        impl Arity for FunctionKind
-        {
-            fn arity(&self) -> usize {
-                match self {
-                    $( Self::$variant => count_args!($($arg),+), )*
                 }
             }
         }
@@ -339,6 +310,11 @@ impl<T: ComplexNum> UserFn<T> {
         &self.inner.name
     }
 
+    /// Returns the number of arguments the function takes.
+    pub fn arity(&self) -> usize {
+        self.inner.arity
+    }
+
     /// Returns the analytically registered derivative for argument `var`,
     /// or `None` if not registered.
     ///
@@ -390,13 +366,6 @@ impl<T: ComplexNum> UserFn<T> {
         let result = (self.inner.func)(&mut drain);
         drop(drain);
         stack.push(result)
-    }
-}
-
-impl<T: ComplexNum> Arity for UserFn<T>
-{
-    fn arity(&self) -> usize {
-        self.inner.arity
     }
 }
 

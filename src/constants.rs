@@ -12,28 +12,25 @@ use crate::core::{
     Real,
 };
 
-/// A collection of named mathematical constants.
+/// The constants given to a builder, on top of the built-in constants.
 ///
-/// `Constants` maintains a mapping from constant names (`String`) to values (`T`),
-/// allowing expressions to reference these values by name during parsing or evaluation.
+/// A constant inserted into the table takes precedence over the built-in
+/// constant of the same name.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Constants<T: ComplexNum>
+pub(crate) struct Constants<T: ComplexNum>
 {
     map: HashMap<String, T>,
 }
 
 impl<T: ComplexNum> Constants<T>
 {
-    /// Creates a default `Constants` table.
-    pub fn new() -> Self {
+    /// Creates a table that holds only the built-in constants.
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a `Constants` table with builtin-constants
-    pub fn with_builtins() -> Self { Self::default() }
-
-    /// Constructs a `Constants` table from an iterator of key-value pairs.
-    pub fn from<I, S, V>(items: I) -> Self
+    /// Constructs a table from an iterator of key-value pairs.
+    pub(crate) fn from<I, S, V>(items: I) -> Self
     where
         I: IntoIterator<Item = (S, V)>,
         S: Into<String>,
@@ -46,8 +43,8 @@ impl<T: ComplexNum> Constants<T>
         consts
     }
 
-    /// Inserts a constant into the table.
-    pub fn insert<S, V>(&mut self, key: S, value: V)
+    /// Inserts a constant into the table, replacing a constant of the same name.
+    pub(crate) fn insert<S, V>(&mut self, key: S, value: V)
     where
         S: Into<String>,
         T: From<V>,
@@ -55,20 +52,9 @@ impl<T: ComplexNum> Constants<T>
         self.map.insert(key.into(), T::from(value));
     }
 
-    /// Checks if a constant with the given name exists in the table.
-    pub fn contains<S>(&self, key: S) -> bool
-    where
-        S: AsRef<str>,
-    {
-        self.map.contains_key(key.as_ref())
-    }
-
-    /// Returns the value of the constant `key`.
-    ///
-    /// A constant inserted into this table takes precedence over the built-in
-    /// constant of the same name (see [`Constants::symbols`]), so inserting
-    /// `"E"` replaces Euler's number for formulas that use this table.
-    pub fn get<S>(&self, key: S) -> Option<T>
+    /// Returns the value of the constant `key`: an inserted constant, or else
+    /// the built-in constant of that name.
+    pub(crate) fn get<S>(&self, key: S) -> Option<T>
     where
         S: AsRef<str>,
     {
@@ -76,31 +62,10 @@ impl<T: ComplexNum> Constants<T>
         self.map.get(key).cloned().or_else(|| Self::resolve_builtin(key))
     }
 
-    /// Clears all constants from the table.
-    pub fn clear(&mut self) { self.map.clear(); }
-
-    /// Returns the number of elements in the table.
-    pub fn len(&self) -> usize { self.map.len() }
-
-    /// Returns true if the table contains no elements.
-    pub fn is_empty(&self) -> bool { self.map.is_empty() }
-
-    /// Returns a list of supported mathematical constant names.
-    pub fn keys(&self) -> impl Iterator<Item = &str>
+    /// Returns the names of the inserted constants (built-in constants are not included).
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str>
     {
         self.map.keys().map(|s| s.as_str())
-    }
-
-    /// Returns a list of strings that can be specified by default.
-    pub fn symbols() -> &'static [&'static str]
-    {
-        BUILTIN_CONSTANT_NAMES
-    }
-
-    /// Returns an iterator over the constants.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &T)>
-    {
-        self.map.iter()
     }
 }
 
@@ -117,10 +82,10 @@ where
 
 macro_rules! define_builtin_constants {
     ($( $name:expr => $func:ident ),* $(,)? ) => {
-        /// Names of the mathematical constants built into [`Constants`].
+        /// Names of the built-in constants, which every formula can use.
         ///
-        /// These names are recognized by [`Constants::get`] even when they
-        /// have not been explicitly inserted into a constant table.
+        /// A constant given to [`Builder::with_constants`](crate::Builder::with_constants)
+        /// under one of these names replaces the built-in constant.
         pub const BUILTIN_CONSTANT_NAMES: &'static [&'static str] = &[
             $( $name, )*
         ];
@@ -173,17 +138,25 @@ mod tests {
     use num_complex::Complex;
 
     #[test]
-    fn test_new_insert_contains_get() {
+    fn test_new_insert_get() {
         let mut c = Constants::<Complex<f64>>::new();
-        assert!(c.is_empty());
+        assert_eq!(c.keys().count(), 0);
 
-        c.insert("PI", Complex::from(std::f64::consts::PI));
-        assert!(c.contains("PI"));
+        c.insert("X", Complex::new(3.25, 0.0));
+        assert_eq!(c.get("X"), Some(Complex::new(3.25, 0.0)));
+        assert_eq!(c.get("Y"), None);
+        assert_eq!(c.keys().collect::<Vec<_>>(), ["X"]);
+    }
 
-        let pi = c.get("PI").expect("PI should be present");
-        assert_eq!(pi.re, std::f64::consts::PI);
-        assert_eq!(pi.im, 0.0);
-        assert_eq!(c.len(), 1);
+    #[test]
+    fn test_builtin_constants() {
+        let c = Constants::<Complex<f64>>::new();
+        for name in BUILTIN_CONSTANT_NAMES {
+            assert!(c.get(name).is_some(), "{name}");
+        }
+        assert_eq!(c.get("PI"), Some(Complex::from(std::f64::consts::PI)));
+        // Built-in constants are not inserted constants.
+        assert_eq!(c.keys().count(), 0);
     }
 
     #[test]
@@ -197,47 +170,10 @@ mod tests {
 
     #[test]
     fn test_from_and_from_iter() {
-        let arr = [
-            ("PI", Complex::from(std::f64::consts::PI)),
-            ("E", Complex::from(std::f64::consts::E)),
-        ];
-        let c = Constants::<Complex<f64>>::from(arr);
-        assert!(c.contains("PI"));
-        assert!(c.contains("E"));
+        let c = Constants::<Complex<f64>>::from([("A", Complex::new(1.0, 0.5))]);
+        assert_eq!(c.get("A"), Some(Complex::new(1.0, 0.5)));
 
-        let vec = vec![
-            ("A", Complex::new(1.0, 0.5)),
-            ("B", Complex::from(2.0f64)),
-        ];
-        let c2: Constants<Complex<f64>> = vec.into_iter().collect();
-        assert!(c2.contains("A"));
-        assert!(c2.contains("B"));
-    }
-
-    #[test]
-    fn test_keys_iter_and_names_len() {
-        let consts = Constants::<Complex<f64>>::default();
-        let keys: Vec<&str> = consts.keys().collect();
-        // expected number of default constants (matches Default implementation)
-        assert_eq!(keys.len(), 0);
-    }
-
-    #[test]
-    fn test_iter_len_clear_is_empty() {
-        let mut c = Constants::<Complex<f64>>::new();
-        c.insert("X", Complex::from(3.14));
-        c.insert("Y", Complex::from(2.71));
-        assert_eq!(c.len(), 2);
-
-        // iter yields (&String, &Complex<f64>)
-        let mut found = vec![];
-        for (k, v) in c.iter() {
-            found.push((k.clone(), v.clone()));
-        }
-        assert!(found.iter().any(|(k, _)| k == "X"));
-        assert!(found.iter().any(|(k, _)| k == "Y"));
-
-        c.clear();
-        assert!(c.is_empty());
+        let c2: Constants<Complex<f64>> = vec![("B", Complex::from(2.0f64))].into_iter().collect();
+        assert_eq!(c2.get("B"), Some(Complex::new(2.0, 0.0)));
     }
 }

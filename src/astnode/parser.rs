@@ -24,7 +24,6 @@ use crate::core::{
     ComplexNum,
     Real,
 };
-use crate::functions::Arity;
 use crate::err::ParseError;
 use crate::lexer::{
     Lexeme,

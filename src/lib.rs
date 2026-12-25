@@ -38,18 +38,16 @@
 //!
 //! ## Example: Retrieving All Names
 //! ```rust
-//! use formulac::constants::Constants;
+//! use formulac::constants::BUILTIN_CONSTANT_NAMES;
 //! use formulac::operators::OperatorKind;
 //! use formulac::functions::FunctionKind;
-//! use num_complex::Complex;
 //!
 //! // Constants
-//! let constant_names = Constants::<Complex<f64>>::symbols();
-//! println!("Constants: {:?}", constant_names);
+//! println!("Constants: {:?}", BUILTIN_CONSTANT_NAMES);
 //!
 //! // Unary / Binary operators
-//! let unary_names = OperatorKind::symbols();
-//! println!("Operators: {:?}", unary_names);
+//! let operator_names = OperatorKind::symbols();
+//! println!("Operators: {:?}", operator_names);
 //!
 //! // Functions
 //! let function_names = FunctionKind::symbols();

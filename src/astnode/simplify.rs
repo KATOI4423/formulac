@@ -23,7 +23,7 @@ use crate::core::{
     Real,
 };
 use crate::functions::{
-    FunctionCall,
+    Apply,
     FunctionKind,
 };
 use crate::lexer::Span;
@@ -79,7 +79,7 @@ impl<T: ComplexNum> AstNode<T> {
     /// Evaluates a function call if all arguments are numeric literals.
     fn fold_generic_fn<F, G>(func: F, span: Span, args: Vec<Rc<Self>>, make_node: G) -> Self
     where
-        F: FunctionCall<T>,
+        F: Apply<T>,
         G: FnOnce(F,Span, Vec<Rc<Self>>) -> Self,
     {
         let args: Vec<_> = args.into_iter().map(|arg| {

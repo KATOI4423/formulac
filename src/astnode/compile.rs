@@ -14,7 +14,6 @@ use crate::core::{
     Real,
 };
 use crate::functions::{
-    Arity,
     FunctionKind,
     UserFn,
 };
