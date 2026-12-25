@@ -399,9 +399,17 @@ impl<T: ComplexNum> AstNode<T> {
     // ── division ─────────────────────────────────────────────────────────────
 
     /// Rewrites `left / right` as `left * right^-1` and re-folds.
+    ///
+    /// The reciprocal of a constant is computed with [`ComplexNum::div`], as the
+    /// formula asks. `powi(c, -1)` may overflow where `1 / c` does not
+    /// (`Complex::powi` computes `|c|^2` for `c = 1e200`).
     fn fold_div(span: Span, left: Self, right: Self) -> Self
     {
-        Self::fold_mul(span, left, right.powi(-1).simplify())
+        let reciprocal = match right {
+            Self::Number { value, span } => Self::Number { value: T::one().div(value), span },
+            right => right.powi(-1).simplify(),
+        };
+        Self::fold_mul(span, left, reciprocal)
     }
 
     // ── power ────────────────────────────────────────────────────────────────

@@ -1177,6 +1177,23 @@ mod compile_test {
     }
 
     #[test]
+    fn division_by_a_constant_does_not_overflow() {
+        // `1e200^-1` overflows in `powi` (|z|^2 = 1e400), but `1 / 1e200` does not.
+        let z = c(3.0, 1.0);
+        for (formula, divisor) in [
+            ("z / 1e200", c(1e200, 0.0)),
+            ("z / 2e-200", c(2e-200, 0.0)),
+            ("(z + 1) / 1e200", c(1e200, 0.0)),
+            ("z / (2 * 1e199)", c(2e199, 0.0)),
+        ] {
+            let numerator = if formula.starts_with("(z + 1)") { z + 1.0 } else { z };
+            let expected = numerator.fdiv(divisor);
+            let actual = Builder::new(formula, ["z"]).compile().unwrap().eval(&[z]);
+            assert!((actual - expected).norm() <= expected.norm() * 1e-15, "{formula}: {actual:e} != {expected:e}");
+        }
+    }
+
+    #[test]
     fn div_matches_direct_division_bitwise() {
         let cases = [
             49.0, 1.0, 2.0, 3.0,
