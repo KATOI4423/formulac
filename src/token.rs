@@ -236,13 +236,13 @@ mod token_tests {
 
     #[test]
     fn test_number_token() {
-        let lex = Lexeme::new("3.14", 0..4);
+        let lex = Lexeme::new("3.25", 0..4);
         let constants = Constants::<Complex<f64>>::new();
         let users = UserFnTable::new();
         let args: [&str; 0] = [];
         let token = Token::try_from(&lex, &args, &constants, &users).unwrap();
         match token {
-            Token::Number { value, span: _ } => assert_eq!(value, Complex::new(3.14, 0.0)),
+            Token::Number { value, span: _ } => assert_eq!(value, Complex::new(3.25, 0.0)),
             _ => panic!("Expected Number token"),
         }
     }

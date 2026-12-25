@@ -875,7 +875,7 @@ mod fold_tests {
         // x^2 * x^3.5 = x^5.5
         fn extract_exponent<T: ComplexNum>(node: &AstNode<T>) -> Option<T::Real> {
             match node {
-                AstNode::FunctionCall { kind, args, .. } if matches!(kind, FunctionKind::Pow | FunctionKind::Powi) => {
+                AstNode::FunctionCall { kind: FunctionKind::Pow | FunctionKind::Powi, args, .. } => {
                     match args.get(1)?.as_ref() {
                         AstNode::Number { value, .. } => Some(value.re()),
                         _ => None,
@@ -904,7 +904,7 @@ mod fold_tests {
         // x^2 * x^3 = x^5 which may be converted to powi(5)
         fn extract_exponent<T: ComplexNum>(node: &AstNode<T>) -> Option<T::Real> {
             match node {
-                AstNode::FunctionCall { kind, args, .. } if matches!(kind, FunctionKind::Pow | FunctionKind::Powi) => {
+                AstNode::FunctionCall { kind: FunctionKind::Pow | FunctionKind::Powi, args, .. } => {
                     match args.get(1)?.as_ref() {
                         AstNode::Number { value, .. } => Some(value.re()),
                         _ => None,

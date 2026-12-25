@@ -910,7 +910,7 @@ mod compile_test {
         let a = Complex::new(1.0, 2.0);
         let x = Complex::new(2.0, -1.0);
         let f = {
-            let constants = [("a", a.clone())];
+            let constants = [("a", a)];
             Builder::new("f(x + a)",  ["x"])
                 .with_constants(constants)
                 .with_user_functions([
@@ -1311,7 +1311,7 @@ mod compile_test {
         let targets = [
             c(-2.0, 0.0), c(2.0, 0.0), c(0.0, 0.0),
             c(0.0, -1.0), c(0.0, 1.0), c(2.0, -1.0),
-            c(5.5, -3.14), c(-10.13, 5.09),
+            c(5.5, -3.25), c(-10.13, 5.09),
         ];
         const EPS: f64 = 1.0e-12;
 
@@ -1351,7 +1351,7 @@ mod compile_test {
         let cases = [
             49.0, 1.0, 2.0, 3.0,
             -3.0, -2.0, -1.0,
-            3.14, 6.606, std::f64::consts::GOLDEN_RATIO,
+            3.25, 6.606, std::f64::consts::GOLDEN_RATIO,
         ];
         let expr = Builder::new("x / y", ["x", "y"])
             .compile().unwrap();

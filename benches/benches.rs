@@ -308,7 +308,7 @@ fn bench_compile_many_names(c: &mut Criterion) {
         b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(small.clone())))
     });
     c.bench_function("builder/new_with_constants/100", |b| {
-        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(&formula, []).with_constants(consts.clone())))
+        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(consts.clone())))
     });
 }
 
