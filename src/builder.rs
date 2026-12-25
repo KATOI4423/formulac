@@ -762,6 +762,31 @@ mod compile_test {
     }
 
     #[test]
+    fn user_functions_with_the_same_name_are_not_merged() {
+        // Derivatives are not registered by name, so two of them may share one.
+        let sq = UserFn::new("sq", |[x]| x * x)
+            .with_derivative([UserFn::new("d", |[x]| c(2.0, 0.0) * x)]).unwrap();
+        let cube = UserFn::new("cube", |[x]| x * x * x)
+            .with_derivative([UserFn::new("d", |[x]| c(3.0, 0.0) * x * x)]).unwrap();
+        let x = c(2.0, 0.0);
+
+        let (_, df) = Builder::new("sq(x) + cube(x)", ["x"])
+            .with_user_functions([sq.clone(), cube.clone()])
+            .compile_with_derivative("x").unwrap();
+        assert_eq!(df.eval(&[x]), c(16.0, 0.0));
+
+        let f = Builder::new("diff(sq(x), x) - diff(cube(x), x)", ["x"])
+            .with_user_functions([sq.clone(), cube.clone()])
+            .compile().unwrap();
+        assert_eq!(f.eval(&[x]), c(-8.0, 0.0));
+
+        let f = Builder::new("diff(sq(x), x) * diff(cube(x), x)", ["x"])
+            .with_user_functions([sq, cube])
+            .compile().unwrap();
+        assert_eq!(f.eval(&[x]), c(48.0, 0.0));
+    }
+
+    #[test]
     fn test_differentiate_undefined() {
         let func = UserFn::<Complex<f64>>::new("f", |[x]| x);
         assert!(Builder::new("diff(f(x), x)", ["x"]).with_user_functions([func]).compile().is_err());

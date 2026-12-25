@@ -353,6 +353,25 @@ impl<T: ComplexNum> UserFn<T> {
         self.inner.deriv.get(var)
     }
 
+    /// Returns whether `self` and `other` call the same closure.
+    ///
+    /// Unlike [`PartialEq`], this does not trust the name: derivatives are not
+    /// registered in a builder, so two different derivatives may share a name.
+    pub(crate) fn same_fn(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner.func, &other.inner.func)
+    }
+
+    /// Orders functions by name, arity and then closure, consistently with [`Self::same_fn`].
+    ///
+    /// The closure is ordered by address, which is stable for the life of the closure
+    /// but not across runs.
+    pub(crate) fn fn_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let addr = |f: &Self| Arc::as_ptr(&f.inner.func).cast::<()>().addr();
+        self.inner.name.cmp(&other.inner.name)
+            .then_with(|| self.inner.arity.cmp(&other.inner.arity))
+            .then_with(|| addr(self).cmp(&addr(other)))
+    }
+
     pub(crate) fn apply_stack(&self, stack: &mut Vec<T>) {
         let base = stack.len() - self.inner.arity;
         let mut drain = stack.drain(base..);

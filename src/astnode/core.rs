@@ -18,7 +18,6 @@ use crate::core::{
     Real,
 };
 use crate::functions::{
-    Arity,
     FunctionKind,
     UserFn,
 };
@@ -190,7 +189,7 @@ impl<T: ComplexNum> AstNode<T> {
     ///
     /// `PartialEq` on [`AstNode`] also compares spans, so two occurrences of the
     /// same subexpression at different positions are never equal under it.
-    /// User functions are compared by name only (the closure cannot be compared).
+    /// User functions are equal only if they call the same closure, whatever their names.
     pub(crate) fn structurally_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Number { value: a, .. }, Self::Number { value: b, .. }) => a == b,
@@ -202,7 +201,7 @@ impl<T: ComplexNum> AstNode<T> {
             (Self::FunctionCall { kind: ak, args: aa, .. }, Self::FunctionCall { kind: bk, args: ba, .. })
                 => ak == bk && Self::args_structually_eq(aa, ba),
             (Self::UserFunctionCall { func: af, args: aa, .. }, Self::UserFunctionCall { func: bf, args: ba, .. })
-                => af == bf && Self::args_structually_eq(aa, ba),
+                => af.same_fn(bf) && Self::args_structually_eq(aa, ba),
             (Self::Derivative { expr: ae, var: av, order: ao, .. }, Self::Derivative { expr: be, var: bv, order: bo, .. })
                 => av == bv && ao == bo && ae.structurally_eq(be),
             _ => false,
@@ -255,9 +254,7 @@ impl<T: ComplexNum> AstNode<T> {
             (Self::FunctionCall { kind: ak, args: aa, .. }, Self::FunctionCall { kind: bk, args: ba, .. })
                 => (*ak as usize).cmp(&(*bk as usize)).then_with(|| Self::args_structural_cmp(aa, ba)),
             (Self::UserFunctionCall { func: af, args: aa, .. }, Self::UserFunctionCall { func: bf, args: ba, .. })
-                => af.name().cmp(bf.name())
-                    .then_with(|| af.arity().cmp(&bf.arity()))
-                    .then_with(|| Self::args_structural_cmp(aa, ba)),
+                => af.fn_cmp(bf).then_with(|| Self::args_structural_cmp(aa, ba)),
             (Self::Derivative { expr: ae, var: av, order: ao, .. }, Self::Derivative { expr: be, var: bv, order: bo, .. })
                 => av.cmp(bv).then_with(|| ao.cmp(bo)).then_with(|| ae.structural_cmp(be)),
             _ => self.rank().cmp(&other.rank()),
