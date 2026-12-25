@@ -1104,6 +1104,46 @@ mod compile_test {
     }
 
     #[test]
+    fn negative_literals_are_subtracted_from_zero() {
+        // `-4` is `0 - 4` = -4+0i, so functions with a branch cut on the negative
+        // real axis give their principal value.
+        let i = c(0.0, 1.0);
+        let pi = std::f64::consts::PI;
+        for (formula, expected) in [
+            ("sqrt(-4)", c(0.0, 2.0)),
+            ("ln(-1)", c(0.0, pi)),
+            ("(-1)^0.5", i),
+            ("--4", c(4.0, 0.0)),
+            ("-(-(4))", c(4.0, 0.0)),
+            ("sqrt(-PI)", c(0.0, pi.sqrt())),
+        ] {
+            let builder = Builder::<Complex<f64>, 0>::new(formula, []);
+            for (path, value) in [
+                ("compile", builder.compile().unwrap().eval(&[])),
+                ("parse", builder.parse().unwrap().compile().eval(&[])),
+            ] {
+                assert!((value - expected).norm() < 1e-15, "{formula} ({path}): {value}");
+                assert!(value.im.is_sign_positive() == expected.im.is_sign_positive(), "{formula} ({path}): {value}");
+            }
+        }
+
+        // A minus sign in front of anything else negates both parts.
+        let neg = Builder::<Complex<f64>, 1>::new("-z", ["z"]).compile().unwrap();
+        assert!(neg.eval(&[c(4.0, 0.0)]).im.is_sign_negative());
+    }
+
+    #[test]
+    fn display_of_negative_constants_round_trips() {
+        let y = c(0.3, 0.0);
+        for formula in ["pow(0 - 2.5, 1i + y)", "sqrt(0 - 4) * y", "ln(y * (0 - 2))"] {
+            let expr = Builder::<Complex<f64>, 1>::new(formula, ["y"]).parse().unwrap().simplify();
+            let printed = expr.to_string();
+            let reparsed = Builder::<Complex<f64>, 1>::new(&printed, ["y"]).compile().unwrap();
+            assert_eq!(reparsed.eval(&[y]), expr.compile().eval(&[y]), "{formula} -> {printed}");
+        }
+    }
+
+    #[test]
     fn unary_minus_binds_tighter_than_add_and_mul() {
         let one = Complex::new(1.0, 0.0);
         assert_matches("-x + y", |x, y| -x + y);

@@ -293,6 +293,9 @@ impl<T: ComplexNum> AstNode<T> {
         match self {
             Self::Number { value, .. } => out.push(Instruction::Constant(value.clone())),
             Self::Argument { index, .. } => out.push(Instruction::Argument(*index)),
+            Self::UnaryOperator { .. } if let Some(value) = self.signed_literal() => {
+                out.push(Instruction::Constant(value));
+            }
             Self::UnaryOperator { kind: UnaryOperatorKind::Positive, expr, .. } => {
                 expr.compile_into(out);
             }
@@ -636,12 +639,19 @@ mod astnode_tests {
 
     #[test]
     fn test_compile_unary_operator() {
-        let ast = -AstNode::Number { value: Complex::new(1.0, 0.0), span: Span::from(2..3) };
+        let ast = -AstNode::<Complex<f64>>::Argument { index: 0, span: Span::from(2..3) };
         let program = ast.compile();
         assert_eq!(
             program.code,
-            vec![Instruction::Constant(Complex::new(1.0, 0.0)), Instruction::UnaryOperator(UnaryOperatorKind::Negative)],
+            vec![Instruction::Argument(0), Instruction::UnaryOperator(UnaryOperatorKind::Negative)],
         );
+        assert_eq!(program.stack_size, 1);
+
+        // A signed literal is a constant `0 - v`.
+        let ast = -AstNode::Number { value: Complex::new(1.0f64, 0.0), span: Span::from(2..3) };
+        let program = ast.compile();
+        assert_eq!(program.code, vec![Instruction::Constant(Complex::new(-1.0, 0.0))]);
+        assert!(matches!(&program.code[0], Instruction::Constant(v) if v.im.is_sign_positive()));
         assert_eq!(program.stack_size, 1);
     }
 

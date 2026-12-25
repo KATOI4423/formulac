@@ -434,6 +434,12 @@ a built-in function (e.g. `sin`) is never called.
 | `+` | `Positive` | Identity operator |
 | `-` | `Negative` | Negation operator |
 
+A minus sign in front of a number or a constant is part of that number: `-4` is
+`0 - 4`, that is `-4+0i`. Functions with a branch cut on the negative real axis
+therefore give their principal value (`sqrt(-4)` is `2i`, `ln(-1)` is `iπ`).
+In front of anything else, `-x` negates both parts of `x`, so for `Complex<f64>`
+`-z` with `z = 4+0i` gives `-4-0i`.
+
 ### Available binary operators
 
 | String | Function | Description |

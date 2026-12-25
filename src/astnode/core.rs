@@ -185,6 +185,25 @@ impl<T: ComplexNum> AstNode<T> {
         }
     }
 
+    /// Returns the value of a numeric literal and the signs in front of it
+    /// (`4`, `-4`, `+-4`), or `None` for any other tree.
+    ///
+    /// A minus sign in front of a literal subtracts it from zero: `-4` is
+    /// `0 - 4 = -4+0i`, not the IEEE negation `-4-0i`. Functions with a branch
+    /// cut on the negative real axis then give their principal value
+    /// (`sqrt(-4) = 2i`), and a negative number written by `Display` parses
+    /// back to the same value.
+    pub(crate) fn signed_literal(&self) -> Option<T> {
+        match self {
+            Self::Number { value, .. } => Some(value.clone()),
+            Self::UnaryOperator { kind: UnaryOperatorKind::Positive, expr, .. }
+                => expr.signed_literal(),
+            Self::UnaryOperator { kind: UnaryOperatorKind::Negative, expr, .. }
+                => expr.signed_literal().map(|v| T::zero() - v),
+            _ => None,
+        }
+    }
+
     /// Compares two trees by structure only, ignoring every `span`.
     ///
     /// `PartialEq` on [`AstNode`] also compares spans, so two occurrences of the

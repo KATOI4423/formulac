@@ -516,7 +516,8 @@ impl<'a, T: ComplexNum, const N: usize> ExprRef<'a, T, N> {
 /// Writes the expression as a formula string.
 ///
 /// The output uses the argument names, and parsing it again computes the same
-/// value as long as every number is finite. A tree from
+/// value as long as every number is finite and no part of a number is a
+/// negative zero (`-4-0i` is written as `-4`, which parses back as `-4+0i`). A tree from
 /// [`Builder::parse`](crate::Builder::parse) whose numbers are all written
 /// in the formula (no negative or complex named constants) parses back into
 /// the same tree.

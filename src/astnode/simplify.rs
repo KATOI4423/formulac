@@ -113,7 +113,8 @@ impl<T: ComplexNum> AstNode<T> {
 
         // else => kind == unaryOperatorKind::Negative
         match expr {
-            Self::Number { value, span } => Self::Number { value: kind.apply(value), span },
+            // The same value as `signed_literal`: 0 - v, not -v.
+            Self::Number { value, span } => Self::Number { value: T::zero() - value, span },
             other => Self::fold_mul(span, Self::Number { value: -T::one(), span }, other),
         }
     }
