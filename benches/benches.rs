@@ -1,12 +1,14 @@
 //! benches.rs
 //!
-//! Benchmarks for formulac, split into two kinds of groups:
+//! Benchmarks for formulac, split into these kinds of groups:
 //!
 //! - `compile/*`  : cost of `Builder::compile()` (Builder construction is excluded)
 //! - `eval_s/*`   : cost of `eval_with_scratch` (compile is excluded, the Scratch is reused)
-//! - `eval/*`     : cost of `eval`, which also allocates the value stack (only where no
-//!   `eval_s/*` variant exists, and `eval/constant` to compare with `eval_s/constant`)
+//! - `eval/constant` : cost of `eval`, which also allocates the value stack, to compare
+//!   with `eval_s/constant`
 //! - `builder/*`  : cost of `Builder::new` + `with_constants` only
+//! - `expr/*`     : cost of the expression tree API (`parse`, `simplify`, `Display`,
+//!   `Expr::compile`, `Expr::differentiate`)
 //!
 //! The speed of the built-in functions themselves (sin, exp, ...) is a property of
 //! the `ComplexNum` implementation, not of formulac, and is not benchmarked here.
@@ -250,14 +252,15 @@ fn compile_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl F
     g.finish();
 }
 
-/// eval/<group>/<n> for generated formulas of growing size.
+/// eval_s/<group>/<n> for generated formulas of growing size.
 fn eval_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl Fn(usize) -> String) {
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group(group);
     for &n in sizes {
         let expr = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).compile().unwrap();
+        let mut scratch = expr.new_scratch();
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
-            b.iter(|| expr.eval(black_box(&[x])))
+            b.iter(|| expr.eval_with_scratch(black_box(&[x]), &mut scratch))
         });
     }
     g.finish();
@@ -304,11 +307,13 @@ fn bench_compile_many_names(c: &mut Criterion) {
     // Builder construction alone (this is what the old "compile with paren" benches measured)
     let formula = "(a+b)*(c-d)/(e+f)";
     let small: Vec<(&str, C)> = ["a", "b", "c", "d", "e", "f"].iter().map(|k| (*k, Complex::new(1.0, 0.0))).collect();
+    // The constants are passed by `&str`, so cloning the input is not measured.
     c.bench_function("builder/new_with_constants/6", |b| {
-        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(small.clone())))
+        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(small.iter().copied())))
     });
     c.bench_function("builder/new_with_constants/100", |b| {
-        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, []).with_constants(consts.clone())))
+        b.iter(|| black_box(Builder::<Complex<f64>, 0>::new(formula, [])
+            .with_constants(consts.iter().map(|(k, v)| (k.as_str(), *v)))))
     });
 }
 
@@ -322,6 +327,48 @@ fn bench_compile_derivative_apis(c: &mut Criterion) {
     g.bench_function("compile_with_all_partials", |b| {
         b.iter(|| black_box(builder.compile_with_all_partials()))
     });
+    g.finish();
+
+    // Simplifying the derivative of nested functions grows faster than linearly.
+    compile_scaling_with_derivative(c, "compile/derivative_api/deep_nesting", &[10, 20, 40, 80], nested_sin);
+}
+
+/// compile/<group>/<n>: `compile_with_derivative` of generated formulas of growing size.
+fn compile_scaling_with_derivative(c: &mut Criterion, group: &str, sizes: &[usize], make: impl Fn(usize) -> String) {
+    let mut g = c.benchmark_group(group);
+    g.sample_size(10);
+    for &n in sizes {
+        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]);
+        g.bench_function(BenchmarkId::from_parameter(n), |b| {
+            b.iter(|| black_box(builder.compile_with_derivative("x")))
+        });
+    }
+    g.finish();
+}
+
+/// Formulas for Newton's method, `z - f(z) / f'(z)`, as a fractal renderer compiles them.
+const NEWTON_CASES: &[(&str, &str)] = &[
+    ("z^3-1", "z^3 - 1"),
+    ("z^5-3z+1", "z^5 - 3*z + 1"),
+    ("sin(z)-z", "sin(z) - z"),
+    ("userfn", "g(z) - 1"),
+];
+
+/// A user-defined function with a derivative, as a renderer would register (e.g. Gamma).
+fn newton_user_function() -> UserFn<C> {
+    UserFn::new("g", |[z]: [C; 1]| z * z.exp())
+        .with_derivative([UserFn::new("dg", |[z]: [C; 1]| (z + Complex::new(1.0, 0.0)) * z.exp())])
+        .unwrap()
+}
+
+/// compile/newton/<name>: `compile_with_derivative`, which runs on every edit of the formula.
+fn bench_compile_newton(c: &mut Criterion) {
+    let mut g = c.benchmark_group("compile/newton");
+    for (name, formula) in NEWTON_CASES {
+        let builder = Builder::<Complex<f64>, 1>::new(formula, ["z"])
+            .with_user_functions([newton_user_function()]);
+        g.bench_function(*name, |b| b.iter(|| black_box(builder.compile_with_derivative("z"))));
+    }
     g.finish();
 }
 
@@ -368,21 +415,22 @@ fn bench_eval_powi_const(c: &mut Criterion) {
 }
 
 fn bench_eval_scaling(c: &mut Criterion) {
-    eval_scaling(c, "eval/deep_nesting", &[1, 10, 100, 1000], nested_sin);
-    eval_scaling(c, "eval/distinct_terms", &[1, 10, 100, 1000], distinct_terms);
+    eval_scaling(c, "eval_s/deep_nesting", &[1, 10, 100, 1000], nested_sin);
+    eval_scaling(c, "eval_s/distinct_terms", &[1, 10, 100, 1000], distinct_terms);
 }
 
 fn bench_eval_args(c: &mut Criterion) {
     // 6 arguments instead of 6 constants, so nothing folds away.
     let args: [C; 6] = std::array::from_fn(|i| Complex::new(1.0 + i as f64 * 0.1, 0.2));
     let names = ["x0", "x1", "x2", "x3", "x4", "x5"];
-    let mut g = c.benchmark_group("eval/args6");
+    let mut g = c.benchmark_group("eval_s/args6");
     for (name, formula) in [
         ("with_paren", "(x0+x1)*(x2-x3)/(x4+x5)"),
         ("without_paren", "x0+x1*x2-x3/x4+x5"),
     ] {
         let expr = Builder::<Complex<f64>, 6>::new(formula, names).compile().unwrap();
-        g.bench_function(name, |b| b.iter(|| expr.eval(black_box(&args))));
+        let mut scratch = expr.new_scratch();
+        g.bench_function(name, |b| b.iter(|| expr.eval_with_scratch(black_box(&args), &mut scratch)));
     }
     g.finish();
 
@@ -391,27 +439,58 @@ fn bench_eval_args(c: &mut Criterion) {
     let refs: [&str; 100] = std::array::from_fn(|i| names[i].as_str());
     let args: [C; 100] = std::array::from_fn(|i| Complex::new(1.0 + i as f64 * 0.01, 0.1));
     let expr = Builder::<Complex<f64>, 100>::new(&sum_of_args(100), refs).compile().unwrap();
-    c.bench_function("eval/args_many/100", |b| b.iter(|| expr.eval(black_box(&args))));
+    let mut scratch = expr.new_scratch();
+    c.bench_function("eval_s/args_many/100", |b| b.iter(|| expr.eval_with_scratch(black_box(&args), &mut scratch)));
 }
 
 fn bench_eval_user_function(c: &mut Criterion) {
     let x = Complex::new(0.7, 0.1);
-    let mut g = c.benchmark_group("eval/user_function");
+    let mut g = c.benchmark_group("eval_s/user_function");
 
     let f = UserFn::<Complex<f64>>::new("f", |[x]| x * x + Complex::new(1.0, 0.0));
-    let expr = Builder::<Complex<f64>, 1>::new("f(x)", ["x"]).with_user_functions([f.clone()]).compile().unwrap();
-    g.bench_function("unary_x1", |b| b.iter(|| expr.eval(black_box(&[x]))));
-
-    let expr = Builder::<Complex<f64>, 1>::new("f(x) + f(x+1) + f(x+2)", ["x"])
-        .with_user_functions([f])
-        .compile()
-        .unwrap();
-    g.bench_function("unary_x3", |b| b.iter(|| expr.eval(black_box(&[x]))));
-
     let h = UserFn::<Complex<f64>>::new("h", |[a, b]| a * b);
-    let expr = Builder::<Complex<f64>, 1>::new("h(x, x+1)", ["x"]).with_user_functions([h]).compile().unwrap();
-    g.bench_function("binary", |b| b.iter(|| expr.eval(black_box(&[x]))));
+    for (name, formula) in [
+        ("unary_x1", "f(x)"),
+        ("unary_x3", "f(x) + f(x+1) + f(x+2)"),
+        ("binary", "h(x, x+1)"),
+    ] {
+        let expr = Builder::<Complex<f64>, 1>::new(formula, ["x"])
+            .with_user_functions([f.clone(), h.clone()])
+            .compile()
+            .unwrap();
+        let mut scratch = expr.new_scratch();
+        g.bench_function(name, |b| b.iter(|| expr.eval_with_scratch(black_box(&[x]), &mut scratch)));
+    }
+    g.finish();
 
+    // What calling a user-defined function adds on top of the closure itself.
+    let mut g = c.benchmark_group("eval_s/overhead/user_function");
+    let native = |x: C| x * x + Complex::new(1.0, 0.0);
+    g.bench_function("native", |b| b.iter(|| native(black_box(x))));
+    let expr = Builder::<Complex<f64>, 1>::new("f(x)", ["x"]).with_user_functions([f]).compile().unwrap();
+    let mut scratch = expr.new_scratch();
+    g.bench_function("formulac", |b| b.iter(|| expr.eval_with_scratch(black_box(&[x]), &mut scratch)));
+    g.finish();
+}
+
+/// eval_s/newton_step/<name>: one step `z - f(z) / f'(z)`, evaluating f and f' with
+/// one shared Scratch, as a fractal renderer does for each pixel.
+fn bench_eval_newton_step(c: &mut Criterion) {
+    let z0 = Complex::new(0.7, 0.4);
+    let mut g = c.benchmark_group("eval_s/newton_step");
+    for (name, formula) in NEWTON_CASES {
+        let (f, df) = Builder::<Complex<f64>, 1>::new(formula, ["z"])
+            .with_user_functions([newton_user_function()])
+            .compile_with_derivative("z")
+            .unwrap();
+        let mut scratch = f.new_scratch();
+        g.bench_function(*name, |b| b.iter(|| {
+            let z = black_box(z0);
+            let fz = f.eval_with_scratch(&[z], &mut scratch);
+            let dfz = df.eval_with_scratch(&[z], &mut scratch);
+            z - ComplexNum::div(fz, dfz)
+        }));
+    }
     g.finish();
 }
 
@@ -453,7 +532,7 @@ fn bench_eval_builtin_powi(c: &mut Criterion) {
     let yi = Complex::new(3.0_f64, 0.0);
 
     // The exponent is an argument, so it is converted with `Real::to_i32` on every call.
-    let mut g = c.benchmark_group("eval/builtin/powi");
+    let mut g = c.benchmark_group("eval_s/builtin/powi");
 
     let expr = Builder::<Complex<f64>, 2>::new(
         "powi(x, y)",
@@ -462,8 +541,9 @@ fn bench_eval_builtin_powi(c: &mut Criterion) {
     .compile()
     .unwrap();
 
+    let mut scratch = expr.new_scratch();
     g.bench_function("parsed", |b| {
-        b.iter(|| expr.eval(black_box(&[x, yi])))
+        b.iter(|| expr.eval_with_scratch(black_box(&[x, yi]), &mut scratch))
     });
 
     g.finish();
@@ -503,6 +583,55 @@ fn bench_eval_polynomial(c: &mut Criterion) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// expr/*
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Formulas for the expression tree API, as a program that classifies terms uses it.
+const EXPR_CASES: &[(&str, &str)] = &[
+    ("terms", "3*z^2 - sin(z) + 1/z"),
+    ("wave", "2*sin(3*z + 1) + 4*cos(3*z + 1)"),
+    ("polynomial", "z^5 - 3*z^4 + 2*z^2 - z + 7"),
+];
+
+/// expr/<step>/<name>: each step of the expression tree API on its own.
+fn bench_expr(c: &mut Criterion) {
+    let mut g = c.benchmark_group("expr/parse");
+    for (name, formula) in EXPR_CASES {
+        let builder = Builder::<Complex<f64>, 1>::new(formula, ["z"]);
+        g.bench_function(*name, |b| b.iter(|| black_box(builder.parse())));
+    }
+    g.finish();
+
+    let parsed: Vec<_> = EXPR_CASES.iter()
+        .map(|(name, formula)| (*name, Builder::<Complex<f64>, 1>::new(formula, ["z"]).parse().unwrap()))
+        .collect();
+
+    let mut g = c.benchmark_group("expr/simplify");
+    for (name, expr) in &parsed {
+        g.bench_function(*name, |b| b.iter(|| black_box(expr.clone().simplify())));
+    }
+    g.finish();
+
+    let mut g = c.benchmark_group("expr/display");
+    for (name, expr) in &parsed {
+        g.bench_function(*name, |b| b.iter(|| black_box(expr.to_string())));
+    }
+    g.finish();
+
+    let mut g = c.benchmark_group("expr/compile");
+    for (name, expr) in &parsed {
+        g.bench_function(*name, |b| b.iter(|| black_box(expr.compile())));
+    }
+    g.finish();
+
+    let mut g = c.benchmark_group("expr/differentiate");
+    for (name, expr) in &parsed {
+        g.bench_function(*name, |b| b.iter(|| black_box(expr.differentiate(0))));
+    }
+    g.finish();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Registration
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -512,6 +641,7 @@ criterion_group!(
     bench_compile_scaling,
     bench_compile_many_names,
     bench_compile_derivative_apis,
+    bench_compile_newton,
     bench_compile_polynomial,
     bench_compile_invalid,
 );
@@ -523,10 +653,16 @@ criterion_group!(
     bench_eval_scaling,
     bench_eval_args,
     bench_eval_user_function,
+    bench_eval_newton_step,
     bench_eval_overhead,
     bench_eval_builtin_powi,
     bench_eval_derivative_api,
     bench_eval_polynomial,
 );
 
-criterion_main!(compile_benches, eval_benches);
+criterion_group!(
+    expr_benches,
+    bench_expr,
+);
+
+criterion_main!(compile_benches, eval_benches, expr_benches);

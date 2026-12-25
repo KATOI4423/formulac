@@ -512,6 +512,9 @@ The benchmarks are located in `benches/benches.rs` and cover:
 - Invalid expressions (error cases)
 - Practical expressions (polynomials, wave functions, exponential decay)
 - Evaluation overhead: the same computation written in Rust and evaluated as a compiled formula (`eval_s/overhead/*`). The speed of the functions themselves (sin, cos, pow, etc.) depends on the `ComplexNum` implementation and is not benchmarked.
+- Newton's method as a fractal renderer uses it: `compile_with_derivative` (`compile/newton/*`) and one step `z - f(z)/f'(z)` with a shared `Scratch` (`eval_s/newton_step/*`)
+- User-defined function calls, and their overhead over the closure itself (`eval_s/overhead/user_function`)
+- The expression tree API: `parse`, `simplify`, `Display`, `Expr::compile` and `Expr::differentiate` (`expr/*`)
 
 Multi-threaded evaluation (1 / 4 / 8 threads, using `Complex<f64>`) is measured in `benches/threads.rs`; run it with `cargo bench --bench threads`.
 
