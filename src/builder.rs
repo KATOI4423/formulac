@@ -449,21 +449,32 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
 ///   needed, and one `Scratch` may be used with different formulas (it grows on
 ///   demand).
 ///
-/// Create one with [`CompiledFormula::new_scratch`], which sizes it for that formula.
+/// Create one with [`CompiledFormula::new_scratch`], which sizes it for that formula,
+/// or with [`Scratch::new`] before any formula is known (for example one per worker
+/// thread); it then grows on the first evaluation.
 #[derive(Debug, Clone)]
 pub struct Scratch<T: ComplexNum> {
     stack: Vec<T>,
 }
 
 impl<T: ComplexNum> Scratch<T> {
-    /// Creates a scratch buffer with room for `size` intermediate values.
+    /// Creates an empty scratch buffer. It does not allocate until it is used.
+    pub fn new() -> Self {
+        Self { stack: Vec::new() }
+    }
+
+    /// Creates a scratch buffer with room for `capacity` intermediate values.
     ///
     /// A buffer that is too small is safe: it grows on demand during evaluation.
     /// Prefer [`CompiledFormula::new_scratch`] to get the right size automatically.
-    pub(crate) fn new(size: usize) -> Self {
-        Self {
-            stack: Vec::with_capacity(size),
-        }
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { stack: Vec::with_capacity(capacity) }
+    }
+}
+
+impl<T: ComplexNum> Default for Scratch<T> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -520,7 +531,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// [`eval_with_scratch`](Self::eval_with_scratch) does not allocate.
     /// Create one per thread.
     pub fn new_scratch(&self) -> Scratch<T> {
-        Scratch::new(self.program.stack_size())
+        Scratch::with_capacity(self.program.stack_size())
     }
 
     /// Evaluates the formula for the given arguments.
@@ -548,7 +559,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// assert_eq!(f.eval(&[Complex::new(3.0, 0.0)]), Complex::new(10.0, 0.0));
     /// ```
     pub fn eval(&self, args: &[T; N]) -> T {
-        self.eval_with_scratch(args, &mut Scratch::new(self.program.stack_size()))
+        self.eval_with_scratch(args, &mut Scratch::with_capacity(self.program.stack_size()))
     }
 
     /// Evaluates the formula, reusing `scratch` as the working stack.
@@ -1089,7 +1100,7 @@ mod compile_test {
         let g = Builder::new("x + 1", ["x", "y"]).compile().unwrap();
         let a = [Complex::new(0.3, 0.4), Complex::new(-1.0, 2.0)];
 
-        let mut s = Scratch::new(0);
+        let mut s = Scratch::new();
         let expected = f.eval(&a);
         for _ in 0..10 {
             assert_eq!(f.eval_with_scratch(&a, &mut s), expected);
@@ -1106,7 +1117,7 @@ mod compile_test {
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
-                    let mut scratch = Scratch::new(0);
+                    let mut scratch = Scratch::new();
                     for (x, e) in xs.iter().zip(&expected) {
                         assert_eq!(f.eval_with_scratch(&[*x], &mut scratch), *e);
                     }
@@ -1119,7 +1130,7 @@ mod compile_test {
     fn scratch_is_usable_after_user_fn_panic() {
         let boom = UserFn::<Complex<f64>>::new("boom", |[x]| { if x.re > 100.0 { panic!("boom") } x });
         let f = Builder::new("x + boom(x)", ["x"]).with_user_functions([boom]).compile().unwrap();
-        let mut s = Scratch::new(0);
+        let mut s = Scratch::new();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             f.eval_with_scratch(&[Complex::new(1000.0, 0.0)], &mut s)
         }));
@@ -1423,6 +1434,16 @@ mod error_test {
             err("diff(x, x, 128)").to_string(),
             "the order of a derivative must be an integer from 1 to 127, but it is 128 at 11..14",
         );
+    }
+
+    #[test]
+    fn span_points_into_the_formula() {
+        for (formula, text) in [("1 + @", "@"), ("sin()", "sin"), ("diff(x, x, 200)", "200"), ("x +", "+")] {
+            let span = err(formula).span().unwrap_or_else(|| panic!("{formula}: no span"));
+            assert_eq!(&formula[span.range()], text, "{formula}");
+        }
+        assert_eq!(err("").span(), None);
+        assert_eq!(Builder::<C, 2>::new("x", ["x", "x"]).compile().unwrap_err().span(), None);
     }
 
     #[test]

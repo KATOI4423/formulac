@@ -42,6 +42,27 @@ impl Span {
     {
         self.end
     }
+
+    /// Returns the span as a byte range, which can index the formula string.
+    ///
+    /// ```rust
+    /// use formulac::Builder;
+    /// use num_complex::Complex;
+    ///
+    /// let formula = "x + @";
+    /// let err = Builder::<Complex<f64>, 1>::new(formula, ["x"]).compile().unwrap_err();
+    /// assert_eq!(&formula[err.span().unwrap().range()], "@");
+    /// ```
+    pub fn range(&self) -> Range<usize>
+    {
+        self.start..self.end
+    }
+}
+
+impl From<Span> for Range<usize> {
+    fn from(value: Span) -> Self {
+        value.range()
+    }
 }
 
 impl Default for Span {

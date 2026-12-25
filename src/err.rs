@@ -139,6 +139,33 @@ pub enum ParseError {
     },
 }
 
+impl ParseError {
+    /// Returns the location of the error in the formula, if it has one.
+    ///
+    /// Errors that are not about a part of the formula ([`ParseError::EmptyFormula`],
+    /// [`ParseError::UnknownArgument`], [`ParseError::ArgumentIndexOutOfRange`],
+    /// [`ParseError::NameConflict`]) return `None`.
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            Self::UnknownToken { span, .. }
+            | Self::InternalError { span, .. }
+            | Self::InvalidFormula { span, .. }
+            | Self::WrongArgumentCount { span, .. }
+            | Self::MissingRightOperator { span, .. }
+            | Self::MissingLeftOperator { span, .. }
+            | Self::DerivativeUndefined { span, .. }
+            | Self::InvalidDerivative { span, .. }
+            | Self::InvalidDerivativeOrder { span, .. }
+            => Some(*span),
+            Self::EmptyFormula
+            | Self::UnknownArgument { .. }
+            | Self::ArgumentIndexOutOfRange { .. }
+            | Self::NameConflict { .. }
+            => None,
+        }
+    }
+}
+
 /// Errors that can occur while initializing a user-defined function.
 #[non_exhaustive]
 #[derive(Debug, Error, Clone, PartialEq, Eq, Hash)]
