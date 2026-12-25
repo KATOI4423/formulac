@@ -787,6 +787,52 @@ mod compile_test {
     }
 
     #[test]
+    fn differentiate_ignores_parts_without_the_variable() {
+        // abs, conj and a user function without derivatives cannot be differentiated,
+        // but their derivative with respect to an argument they do not use is 0.
+        let g = UserFn::new("g", |[y]: [Complex<f64>; 1]| y * y);
+        let (x, y) = (c(2.0, 1.0), c(-3.0, 4.0));
+        for (formula, expected) in [
+            ("diff(abs(y) * x, x)", c(5.0, 0.0)),
+            ("diff(x + conj(y), x)", c(1.0, 0.0)),
+            ("diff(g(y) * x, x)", y * y),
+            ("diff(x + g(y), x)", c(1.0, 0.0)),
+            ("diff(abs(2) * x, x)", c(2.0, 0.0)),
+        ] {
+            let f = Builder::new(formula, ["x", "y"])
+                .with_user_functions([g.clone()])
+                .compile().unwrap_or_else(|e| panic!("{formula}: {e}"));
+            assert_eq!(f.eval(&[x, y]), expected, "{formula}");
+        }
+
+        let (_, df) = Builder::new("abs(y) * x", ["x", "y"])
+            .compile_with_derivative("x").unwrap();
+        assert_eq!(df.eval(&[x, y]), c(5.0, 0.0));
+
+        // Still an error when the variable is used.
+        assert!(Builder::<Complex<f64>, 2>::new("diff(abs(x) * y, x)", ["x", "y"]).compile().is_err());
+        assert!(Builder::new("diff(g(x), x)", ["x", "y"]).with_user_functions([g]).compile().is_err());
+    }
+
+    #[test]
+    fn differentiate_powi_uses_the_truncated_exponent() {
+        // powi(z, n) evaluates z^trunc(n), so its derivative is trunc(n) * z^(trunc(n)-1).
+        let z = c(1.5, 0.5);
+        for formula in ["powi(z, 2.5)", "powi(z, 2 + 3i)"] {
+            let builder = Builder::new(formula, ["z"]);
+            let raw = builder.parse().unwrap().differentiate(0).unwrap();
+            assert_eq!(raw.compile().eval(&[z]), 2.0 * z, "{formula}");
+            assert_eq!(raw.simplify().compile().eval(&[z]), 2.0 * z, "{formula}");
+            let (_, df) = builder.compile_with_derivative("z").unwrap();
+            assert_eq!(df.eval(&[z]), 2.0 * z, "{formula}");
+        }
+
+        // n - 1 is out of the i32 range for n = i32::MIN.
+        let raw = Builder::new("powi(z, -2147483648)", ["z"]).parse().unwrap().differentiate(0).unwrap();
+        assert_eq!(raw.compile().eval(&[c(-1.0, 0.0)]), c(2147483648.0, 0.0));
+    }
+
+    #[test]
     fn test_differentiate_undefined() {
         let func = UserFn::<Complex<f64>>::new("f", |[x]| x);
         assert!(Builder::new("diff(f(x), x)", ["x"]).with_user_functions([func]).compile().is_err());

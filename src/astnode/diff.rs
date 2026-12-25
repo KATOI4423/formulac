@@ -14,8 +14,9 @@
 //! - User-defined functions via [`UserFn::derivative`]
 //! - Higher-order [`AstNode::Derivative`] nodes
 //!
-//! Note: `abs` and `conj` are not differentiable in the complex domain
-//! and will return a [`ParseError`].
+//! Note: `abs` and `conj` are not differentiable in the complex domain.
+//! Differentiating them with respect to an argument that they use returns a
+//! [`ParseError`]; with respect to any other argument, their derivative is `0`.
 
 use std::rc::Rc;
 
@@ -34,7 +35,14 @@ use crate::operators::BinaryOperatorKind;
 
 impl<T: ComplexNum> AstNode<T> {
     /// Symbolically differentiates the AST with respect to argument `var`.
+    ///
+    /// A subtree that does not use `var` differentiates to `0`, even when it
+    /// contains a function that cannot be differentiated (`abs`, `conj`, or a
+    /// user-defined function without derivatives).
     pub(crate) fn differentiate(self, var: usize) -> Result<Self, ParseError> {
+        if !self.contains_arg(var) {
+            return Ok(Self::zero(self.span()));
+        }
         match self {
             Self::Number { span, .. }    => Ok(Self::zero(span)),
             Self::Argument { index: i, span }  => Ok(if i == var { Self::one(span) } else { Self::zero(span) }),
@@ -199,9 +207,23 @@ impl<T: ComplexNum> AstNode<T> {
     }
 
     /// d/dx [u^n] = n * u^(n-1) * u'
+    ///
+    /// `powi(u, n)` evaluates `u^trunc(n)`, so `trunc(n)` is used when `n` is
+    /// constant (such as `2.5` or `2 + 3i`). An `n` that uses an argument is used as
+    /// it is: the result is correct where `n` is an integer.
+    /// `n` is piecewise constant, so it contributes no derivative of its own.
     fn diff_powi(u: Self, n: Self, var: usize) -> Result<Self, ParseError> {
         let s = u.span();
         let du = u.clone().differentiate(var)?;
+        if let Self::Number { value, span } = &n.clone().simplify() {
+            let n = value.re().to_i32();
+            let coeff = Self::Number { value: T::from(T::Real::from_i32(n)), span: *span };
+            return Ok(match n.checked_sub(1) {
+                Some(n_minus_1) => u.powi(n_minus_1) * coeff * du,
+                // n = i32::MIN: u^(n-1) = u^n / u
+                None => u.clone().powi(n) / u * coeff * du,
+            });
+        }
         Ok(Self::FunctionCall {
             kind: FunctionKind::Powi,
             args: vec![Rc::new(u), Rc::new(n.clone() - Self::one(s))],
@@ -436,11 +458,8 @@ mod differentiate_tests {
         assert_eq!(pow_node.differentiate(1).unwrap(), pow_expected);
 
         let powi_node = x.clone().powi(3);
-        let powi_expected = AstNode::FunctionCall {
-            kind: FunctionKind::Powi,
-            args: vec![Rc::new(x.clone()), Rc::new(three.clone() - one.clone())],
-            span,
-        } * three.clone() * one.clone();
+        // The constant exponent is folded: 3 * x^2.
+        let powi_expected = x.clone().powi(2) * three.clone() * one.clone();
         assert_eq!(powi_node.differentiate(0).unwrap(), powi_expected);
 
         assert!(AstNode::FunctionCall { kind: FunctionKind::Abs, args: vec![Rc::new(x.clone())], span }.differentiate(0).is_err());
@@ -483,7 +502,10 @@ mod differentiate_tests {
                     let ast = AstNode::UserFunctionCall { func: func.clone(), args: vec![Rc::new(arg.clone())], span };
                     let result = ast.differentiate(index).unwrap();
 
-                    let expect = if let Some(deriv) = func.derivative(0) {
+                    let expect = if !arg.contains_arg(index) {
+                        // An argument that does not use the variable has no derivative term.
+                        AstNode::zero(span)
+                    } else if let Some(deriv) = func.derivative(0) {
                         AstNode::UserFunctionCall {
                             func: deriv.clone(),
                             args: vec![Rc::new(arg.clone())],
