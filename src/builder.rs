@@ -12,7 +12,10 @@ use crate::astnode::compile::{
 use crate::core::{
     ComplexNum,
 };
-use crate::constants::Constants;
+use crate::constants::{
+    BUILTIN_CONSTANT_NAMES,
+    Constants,
+};
 use crate::err::ParseError;
 use crate::expr::Expr;
 use crate::functions::{
@@ -155,6 +158,59 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
             self.usrs.insert(func.name().into(), func);
         }
         self
+    }
+
+    /// Returns the names of the constants the formula can use: the built-in
+    /// constants, then those given to [`with_constants`](Self::with_constants)
+    /// in name order (a name that replaces a built-in constant is listed once).
+    ///
+    /// The imaginary unit `i` is a numeric literal, not a constant, so it is not
+    /// listed (see [`IMAGINARY_UNIT`](crate::lexer::IMAGINARY_UNIT)).
+    ///
+    /// # Example
+    /// ```rust
+    /// use formulac::Builder;
+    /// use num_complex::Complex;
+    ///
+    /// let builder = Builder::<Complex<f64>, 1>::new("a * z", ["z"])
+    ///     .with_constants([("a", Complex::new(2.0, 0.0))]);
+    /// let names: Vec<&str> = builder.constant_names().collect();
+    /// assert!(names.contains(&"PI"));
+    /// assert_eq!(names.last(), Some(&"a"));
+    /// ```
+    pub fn constant_names(&self) -> impl Iterator<Item = &str>
+    {
+        let mut user: Vec<&str> = self.constants.keys()
+            .filter(|name| !BUILTIN_CONSTANT_NAMES.contains(name))
+            .collect();
+        user.sort_unstable();
+        BUILTIN_CONSTANT_NAMES.iter().copied().chain(user)
+    }
+
+    /// Returns the names of the functions the formula can call: the built-in
+    /// functions, then those given to [`with_user_functions`](Self::with_user_functions)
+    /// in name order.
+    ///
+    /// `diff` is an operator, not a function, so it is not listed (see
+    /// [`DIFFERENTIAL_OPERATOR_STR`](crate::operators::DIFFERENTIAL_OPERATOR_STR)).
+    ///
+    /// # Example
+    /// ```rust
+    /// use formulac::{Builder, UserFn};
+    /// use num_complex::Complex;
+    ///
+    /// let double = UserFn::<Complex<f64>>::new("double", |[x]| x + x);
+    /// let builder = Builder::<Complex<f64>, 1>::new("double(z)", ["z"])
+    ///     .with_user_functions([double]);
+    /// let names: Vec<&str> = builder.function_names().collect();
+    /// assert!(names.contains(&"sin"));
+    /// assert_eq!(names.last(), Some(&"double"));
+    /// ```
+    pub fn function_names(&self) -> impl Iterator<Item = &str>
+    {
+        let mut user: Vec<&str> = self.usrs.keys().map(String::as_str).collect();
+        user.sort_unstable();
+        FunctionKind::symbols().iter().copied().chain(user)
     }
 
     fn build_tokens(&self) -> Result<Program<T>, ParseError>
@@ -692,6 +748,23 @@ mod compile_test {
         // A user constant replaces a built-in constant of the same name.
         let f = Builder::<Complex<f64>, 0>::new("E", []).with_constants([("E", Complex::new(5.0, 0.0))]).compile().unwrap();
         assert_eq!(f.eval(&[]), Complex::new(5.0, 0.0));
+    }
+
+    #[test]
+    fn names_list_built_in_and_user_names() {
+        let builder = Builder::<Complex<f64>, 1>::new("z", ["z"])
+            .with_constants([("b", c(1.0, 0.0)), ("E", c(2.0, 0.0)), ("a", c(3.0, 0.0))])
+            .with_user_functions([UserFn::new("g", |[x]| x), UserFn::new("f", |[x]| x)]);
+
+        let constants: Vec<&str> = builder.constant_names().collect();
+        let builtin = crate::constants::BUILTIN_CONSTANT_NAMES;
+        assert_eq!(&constants[..builtin.len()], builtin);
+        assert_eq!(&constants[builtin.len()..], ["a", "b"]); // "E" is listed once
+
+        let functions: Vec<&str> = builder.function_names().collect();
+        let builtin = crate::functions::FunctionKind::symbols();
+        assert_eq!(&functions[..builtin.len()], builtin);
+        assert_eq!(&functions[builtin.len()..], ["f", "g"]);
     }
 
     #[test]
