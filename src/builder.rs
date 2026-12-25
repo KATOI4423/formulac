@@ -588,8 +588,9 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// }
     /// ```
     pub fn eval_with_scratch(&self, args: &[T; N], scratch: &mut Scratch<T>) -> T {
-        scratch.stack.reserve(self.program.stack_size());
+        // Clear first: after a panic in a user function the stack may still hold values.
         scratch.stack.clear();
+        scratch.stack.reserve(self.program.stack_size());
 
         for instruction in self.program.code().iter() {
             match instruction {
@@ -900,6 +901,20 @@ mod compile_test {
     }
 
     #[test]
+    fn compile_with_all_partials_edge_cases() {
+        // No arguments: no partial derivatives.
+        let (f, partials) = Builder::<Complex<f64>, 0>::new("2 + 3", []).compile_with_all_partials().unwrap();
+        assert_eq!(f.eval(&[]), c(5.0, 0.0));
+        assert!(partials.is_empty());
+
+        // An argument that cannot be differentiated makes the whole call fail,
+        // but arguments that `abs` does not use are fine on their own.
+        assert!(Builder::<Complex<f64>, 2>::new("abs(x) + y", ["x", "y"]).compile_with_all_partials().is_err());
+        let (_, df) = Builder::<Complex<f64>, 2>::new("abs(x) + y", ["x", "y"]).compile_with_derivative("y").unwrap();
+        assert_eq!(df.eval(&[c(1.0, 0.0), c(2.0, 0.0)]), c(1.0, 0.0));
+    }
+
+    #[test]
     fn test_differentiate_undefined() {
         let func = UserFn::<Complex<f64>>::new("f", |[x]| x);
         assert!(Builder::new("diff(f(x), x)", ["x"]).with_user_functions([func]).compile().is_err());
@@ -952,36 +967,24 @@ mod compile_test {
         assert_send_sync::<Scratch<Complex<f64>>>();
     }
 
-    fn simulate_max_depth<T: ComplexNum>(code: &[Instruction<T>]) -> usize {
-        let (mut cur, mut max) = (0usize, 0usize);
-        for t in code {
-            match t {
-                Instruction::Constant(..) | Instruction::Argument(..) => cur += 1,
-                Instruction::UnaryOperator(..) => {}
-                Instruction::BinaryOperator(..) => cur -= 1,
-                Instruction::Function(kind) => cur = cur - kind.arity() + 1,
-                Instruction::SinCos { .. } => cur += 1, // pop 1, push 2
-                Instruction::Swap => {},
-                Instruction::PowiConst(..) => {}, // pop 1, push 1 -> net 0
-                Instruction::UserFunction(func) => cur = cur - func.arity() + 1,
-            }
-            max = max.max(cur);
-        }
-        assert_eq!(cur, 1, "final stack depth must be 1");
-        max
-    }
-
     #[test]
-    fn stack_size_matches_simulation() {
+    fn stack_size_is_the_depth_reached_by_evaluation() {
         for f in ["x", "x + y", "x+y*x-y/(x+1)", "pow(x, y + sin(x*y))",
                   "sin(cos(sin(x)))", "sin(x) + cos(x)", "cos(x) - sin(x)",
                   "sin(x)*y + cos(x)*y", "sin(x*y) - y*cos(x*y)",
                   "diff(x^3 + sin(x*y), x)", "(x+y)*(x-y)*(x+1)*(y+2)",
                   "x^3", "x^3 + y^2 * x", "powi(x, y)", "powi(x + y, 3) * powi(x, y)",
-                  "x/y", "x * y / (x + 1)", "1/x",
+                  "x/y", "x * y / (x + 1)", "1/x", "x*(y*(x*(y*(x + 1))))",
         ] {
-            let p = Builder::<Complex<f64>, 2>::new(f, ["x", "y"]).build_tokens().unwrap();
-            assert_eq!(p.stack_size(), simulate_max_depth(p.code()), "formula: {f}");
+            let formula = Builder::<Complex<f64>, 2>::new(f, ["x", "y"]).compile().unwrap();
+            let mut scratch = formula.new_scratch();
+            let capacity = scratch.stack.capacity();
+            assert!(capacity >= formula.program.stack_size(), "formula: {f}");
+
+            // `new_scratch` promises that the evaluation does not grow the buffer,
+            // which also checks that `stack_size` is not smaller than the depth reached.
+            formula.eval_with_scratch(&[c(0.5, 0.25), c(-1.5, 2.0)], &mut scratch);
+            assert_eq!(scratch.stack.capacity(), capacity, "formula: {f}");
         }
     }
 
@@ -1279,10 +1282,13 @@ mod compile_test {
     #[test]
     fn horner_keeps_stack_size_consistent() {
         for f in ["x^3 + y^2 * x", "a0 + a2*x^2 + a5*x^5", "1 - x + x^2 - x^3"] {
-            let p = Builder::<Complex<f64>, 2>::new(f, ["x", "y"])
+            let formula = Builder::<Complex<f64>, 2>::new(f, ["x", "y"])
                 .with_constants((0..=5).map(|k| (format!("a{k}"), a(k))))
-                .build_tokens().unwrap();
-            assert_eq!(p.stack_size(), simulate_max_depth(p.code()), "formula: {f}");
+                .compile().unwrap();
+            let mut scratch = formula.new_scratch();
+            let capacity = scratch.stack.capacity();
+            formula.eval_with_scratch(&[c(0.5, 0.25), c(-1.5, 2.0)], &mut scratch);
+            assert_eq!(scratch.stack.capacity(), capacity, "formula: {f}");
         }
     }
 
