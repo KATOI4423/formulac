@@ -2,6 +2,7 @@
 //!
 //! This module provides structures and utilities for building function object.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::astnode::AstNode;
@@ -15,8 +16,12 @@ use crate::core::{
 use crate::constants::Constants;
 use crate::err::ParseError;
 use crate::expr::Expr;
-use crate::functions::UserFn;
+use crate::functions::{
+    FunctionKind,
+    UserFn,
+};
 use crate::lexer;
+use crate::operators;
 use crate::token::{
     UserFnTable,
 };
@@ -157,9 +162,69 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
 
     fn parse_astnode(&self) -> Result<AstNode<T>, ParseError>
     {
+        self.check_names()?;
         let lexemes = lexer::from(&self.formula);
         let args: Vec<&str> = self.args.iter().map(|arg| arg.as_str()).collect();
         AstNode::from(&lexemes, &args, &self.constants, &self.usrs)
+            .map_err(|e| match e {
+                // The parser knows only the span of the order; take its text from the formula.
+                ParseError::InvalidDerivativeOrder { span, .. } => ParseError::InvalidDerivativeOrder {
+                    span,
+                    order: self.formula.get(span.start()..span.end()).unwrap_or_default().to_string(),
+                },
+                e => e,
+            })
+    }
+
+    /// Rejects names that could never be used in the formula.
+    ///
+    /// A name is looked up as a numeric literal (including `i`), `diff`, an
+    /// argument, a constant, a built-in function and then a user-defined
+    /// function, so a name that an earlier rule always takes is unusable. An
+    /// argument may still hide a constant, and a constant given to
+    /// [`with_constants`](Self::with_constants) may replace a built-in one.
+    fn check_names(&self) -> Result<(), ParseError>
+    {
+        fn reserved(name: &str) -> Option<&'static str> {
+            if name.chars().eq([lexer::IMAGINARY_UNIT]) {
+                Some("'i' is the imaginary unit")
+            } else if name == operators::DIFFERENTIAL_OPERATOR_STR {
+                Some("'diff' is the differential operator")
+            } else {
+                None
+            }
+        }
+        let conflict = |name: &str, reason: String| Err(ParseError::NameConflict { name: name.to_string(), reason });
+
+        for (i, arg) in self.args.iter().enumerate() {
+            if self.args[..i].contains(arg) {
+                return conflict(arg, "it is given as an argument name more than once".into());
+            }
+            if let Some(why) = reserved(arg) {
+                return conflict(arg, format!("{why}, so it cannot be an argument name"));
+            }
+        }
+
+        let mut constants: Vec<&str> = self.constants.keys().collect();
+        constants.sort_unstable();
+        for name in constants {
+            if let Some(why) = reserved(name) {
+                return conflict(name, format!("{why}, so it cannot be a constant name"));
+            }
+        }
+
+        let mut functions: Vec<&str> = self.usrs.keys().map(String::as_str).collect();
+        functions.sort_unstable();
+        for name in functions {
+            let why = reserved(name).map(str::to_string)
+                .or_else(|| self.args.iter().any(|a| a == name).then(|| "an argument has the same name".into()))
+                .or_else(|| self.constants.get(name).is_some().then(|| "a constant has the same name".into()))
+                .or_else(|| FunctionKind::from_str(name).is_ok().then(|| "a built-in function has the same name".into()));
+            if let Some(why) = why {
+                return conflict(name, format!("the user-defined function would never be called: {why}"));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn build_astnode(&self) -> Result<AstNode<T>, ParseError>
@@ -269,8 +334,9 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
     ///
     /// # Errors
     ///
-    /// Returns `ParseError::InvalidDerivative` when the specified `variable`
-    /// is not present in the builder's argument list.
+    /// Returns [`ParseError::UnknownArgument`] if `variable` is not an argument
+    /// name, and otherwise any error of [`compile`](Self::compile) or of the
+    /// differentiation (such as [`ParseError::DerivativeUndefined`]).
     ///
     /// # Example
     ///
@@ -296,10 +362,7 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
     {
         let variable = variable.as_ref();
         let idx = self.get_argument_index(variable)
-            .ok_or(ParseError::InvalidDerivative {
-                span: lexer::Span::from(0..0), // dummy span
-                reason: format!("Unknown argument string {}", variable),
-            })?;
+            .ok_or_else(|| ParseError::UnknownArgument { name: variable.to_string() })?;
 
         let astnode = self.build_astnode()?;
         let program = astnode.clone().compile();
@@ -1297,6 +1360,100 @@ mod compile_test {
             assert_eq!(actual.re().to_bits(), expected.re().to_bits(), "target: {target}, actual: {actual}, expected: {expected}");
             assert_eq!(actual.im().to_bits(), expected.im().to_bits(), "target: {target}, actual: {actual}, expected: {expected}");
         }
+    }
+}
+
+#[cfg(test)]
+mod error_test {
+    use super::*;
+    use crate::lexer::Span;
+    use num_complex::Complex;
+
+    type C = Complex<f64>;
+
+    fn err(formula: &str) -> ParseError {
+        let g = UserFn::<C>::new("g", |[x, y]| x * y);
+        Builder::<C, 1>::new(formula, ["x"]).with_user_functions([g]).compile().unwrap_err()
+    }
+
+    fn span(r: std::ops::Range<usize>) -> Span { Span::from(r) }
+
+    #[test]
+    fn each_error_has_the_right_variant_and_span() {
+        assert_eq!(err(""), ParseError::EmptyFormula);
+        assert_eq!(err("   "), ParseError::EmptyFormula);
+        assert_eq!(err("1 + @"), ParseError::UnknownToken { str: "@".into(), span: span(4..5) });
+        assert_eq!(err("sin()"), ParseError::WrongArgumentCount { func: "sin".into(), expected: 1, found: 0, span: span(0..3) });
+        assert_eq!(err("pow(x, x, x)"), ParseError::WrongArgumentCount { func: "pow".into(), expected: 2, found: 3, span: span(0..3) });
+        assert_eq!(err("g(x)"), ParseError::WrongArgumentCount { func: "g".into(), expected: 2, found: 1, span: span(0..1) });
+        assert_eq!(err("diff(g(x, x), x)"), ParseError::DerivativeUndefined { func: "g".into(), idx: 0, span: span(5..6) });
+        assert_eq!(err("diff(x, x, 1.5)"), ParseError::InvalidDerivativeOrder { span: span(11..14), order: "1.5".into() });
+        assert_eq!(err("diff(x, x, 128)"), ParseError::InvalidDerivativeOrder { span: span(11..14), order: "128".into() });
+        assert_eq!(err("diff(x, x, -1)"), ParseError::InvalidDerivativeOrder { span: span(11..13), order: "-1".into() });
+        assert!(matches!(err("diff(x, x, 1+1)"), ParseError::InvalidDerivative { span: s, .. } if s == span(11..14)));
+        assert!(matches!(err("diff(x, 2)"), ParseError::InvalidDerivative { span: s, .. } if s == span(8..9)));
+        assert!(matches!(err("x +"), ParseError::InvalidFormula { .. }));
+
+        // An operator right before ')' has no operand.
+        for formula in ["sin(+)", "sin(2 +)", "(-)"] {
+            assert!(matches!(err(formula), ParseError::InvalidFormula { .. }), "{formula}: {:?}", err(formula));
+        }
+    }
+
+    #[test]
+    fn messages_do_not_show_internal_values() {
+        for formula in ["", "diff(x, x, 128)", "diff(x, x, -1)", "diff(x, x, 1+1)", "diff(x, 2)", "pow(x, 1, 2)", "sin(+)"] {
+            let message = err(formula).to_string();
+            for internal in ["Complex", "Number", "Span", "BinaryOperator", "UnaryOperator", "{"] {
+                assert!(!message.contains(internal), "{formula}: {message}");
+            }
+        }
+        assert_eq!(err("pow(x, 1, 2)").to_string(), "'pow' takes 2 argument(s), but 3 were given at 0..3");
+        assert_eq!(
+            err("diff(x, x, 128)").to_string(),
+            "the order of a derivative must be an integer from 1 to 127, but it is 128 at 11..14",
+        );
+    }
+
+    #[test]
+    fn compile_with_derivative_reports_an_unknown_argument() {
+        assert_eq!(
+            Builder::<C, 1>::new("x", ["x"]).compile_with_derivative("q").unwrap_err(),
+            ParseError::UnknownArgument { name: "q".into() },
+        );
+    }
+
+    #[test]
+    fn names_that_can_never_be_used_are_rejected() {
+        fn conflict<const N: usize>(builder: Builder<C, N>) -> String {
+            match builder.parse() {
+                Err(ParseError::NameConflict { name, .. }) => name,
+                other => panic!("expected NameConflict, got {other:?}"),
+            }
+        }
+        let f = |name: &str| UserFn::<C>::new(name, |[x]| x);
+
+        assert_eq!(conflict(Builder::new("x", ["x", "x"])), "x");
+        assert_eq!(conflict(Builder::new("1", ["i"])), "i");
+        assert_eq!(conflict(Builder::new("1", ["diff"])), "diff");
+        assert_eq!(conflict(Builder::<C, 0>::new("1", []).with_constants([("i", C::new(2.0, 0.0))])), "i");
+        assert_eq!(conflict(Builder::<C, 0>::new("1", []).with_user_functions([f("sin")])), "sin");
+        assert_eq!(conflict(Builder::<C, 0>::new("1", []).with_user_functions([f("PI")])), "PI");
+        assert_eq!(conflict(Builder::<C, 1>::new("1", ["h"]).with_user_functions([f("h")])), "h");
+        assert_eq!(
+            conflict(Builder::<C, 0>::new("1", []).with_constants([("h", C::new(2.0, 0.0))]).with_user_functions([f("h")])),
+            "h",
+        );
+        // The error is reported by compile too.
+        assert!(matches!(Builder::<C, 1>::new("i", ["i"]).compile(), Err(ParseError::NameConflict { .. })));
+    }
+
+    #[test]
+    fn names_that_hide_others_on_purpose_are_accepted() {
+        // An argument hides a constant, and a user constant replaces a built-in one.
+        assert!(Builder::<C, 1>::new("E", ["E"]).compile().is_ok());
+        assert!(Builder::<C, 1>::new("x", ["x"]).with_constants([("x", C::new(2.0, 0.0))]).compile().is_ok());
+        assert!(Builder::<C, 0>::new("E", []).with_constants([("E", C::new(2.0, 0.0))]).compile().is_ok());
     }
 }
 

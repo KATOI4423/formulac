@@ -148,9 +148,9 @@ impl<T: ComplexNum> Token<T> {
     /// 8. Parentheses and comma
     ///
     /// Arguments come before constants, so a name given to [`crate::Builder::new`]
-    /// refers to the argument even if a constant has the same name. The names
-    /// `i` (the imaginary unit) and `diff` cannot be used as arguments, and a
-    /// user-defined function cannot replace a built-in function of the same name.
+    /// refers to the argument even if a constant has the same name. Names that a
+    /// rule before theirs would always take (an argument named `i`, a user-defined
+    /// function named `sin`, ...) are rejected by the builder before parsing.
     pub(crate) fn try_from(
         lexeme: &Lexeme,
         args: &[&str],

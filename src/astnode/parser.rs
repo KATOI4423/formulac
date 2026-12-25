@@ -40,7 +40,7 @@ use crate::token::{
     UserFnTable,
 };
 
-// Managements paten state
+// Parenthesis state of the parser: one per open `(`
 struct ParenState {
     comma_count: usize,
     is_call: bool,
@@ -136,6 +136,12 @@ impl<T: ComplexNum> AstNode<T> {
                     if state.comma_count > 0 && !prev_is_value {
                         return Err(ParseError::InvalidFormula {
                             reason: "missing argument before ')'".into(), span: lexeme.span(),
+                        });
+                    }
+                    // `(-)`, `sin(2 +)`: an operator right before ')' has no operand.
+                    if !prev_is_value && Self::operator_precedence_of_top(&ops).is_some() {
+                        return Err(ParseError::InvalidFormula {
+                            reason: "missing operand before ')'".into(), span: lexeme.span(),
                         });
                     }
 
@@ -250,6 +256,10 @@ impl<T: ComplexNum> AstNode<T> {
         }
     }
 
+    fn operator_precedence_of_top(ops: &[Token<T>]) -> Option<u8> {
+        ops.last().and_then(Self::operator_precedence)
+    }
+
     /// Pops higher-precedence binary operators from the stack, then pushes the new one.
     fn push_binary_op(
         output: &mut Vec<Self>,
@@ -324,13 +334,17 @@ impl<T: ComplexNum> AstNode<T> {
             match top {
                 Token::Function { kind, span } => {
                     if arg_count != kind.arity() {
-                        return Err(ParseError::MissingArgs { func: kind.to_string(), span });
+                        return Err(ParseError::WrongArgumentCount {
+                            func: kind.to_string(), expected: kind.arity(), found: arg_count, span,
+                        });
                     }
                     Self::apply_fn(output, kind.arity(), span, |args| Self::FunctionCall { kind, args, span })?;
                 },
                 Token::UserFunction { func, span } => {
                     if arg_count != func.arity() {
-                        return Err(ParseError::MissingArgs { func: func.name().to_string(), span });
+                        return Err(ParseError::WrongArgumentCount {
+                            func: func.name().to_string(), expected: func.arity(), found: arg_count, span,
+                        });
                     }
                     Self::apply_fn(output, func.arity(), span, |args| Self::UserFunctionCall { func, args, span })?;
                 },
@@ -384,7 +398,9 @@ impl<T: ComplexNum> AstNode<T> {
                     reason: format!("function token reached apply_token without its '(': {:?}", t),
                     span,
                 }),
-            other => Err(ParseError::InvalidFormula {
+            // Only operators, functions and '(' are pushed onto the op stack,
+            // and every flush handles '(' itself.
+            other => Err(ParseError::InternalError {
                 reason: format!("unexpected token in operator stack: {:?}", other),
                 span,
             }),
@@ -392,8 +408,8 @@ impl<T: ComplexNum> AstNode<T> {
     }
 
     fn apply_unary(output: &mut Vec<Self>, op: UnaryOperatorKind, span: Span) -> Result<(), ParseError> {
-        let expr = output.pop().ok_or(ParseError::InternalError {
-            reason: format!("missing operand for unary '{}'", op),
+        let expr = output.pop().ok_or(ParseError::InvalidFormula {
+            reason: format!("missing operand of unary '{}'", op),
             span
         })?;
         output.push(Self::UnaryOperator { kind: op, expr: Rc::new(expr), span });
@@ -419,8 +435,12 @@ impl<T: ComplexNum> AstNode<T> {
     where
         F: FnOnce(Vec<Rc<Self>>) -> Self,
     {
+        // The caller has checked the argument count of the call.
         if output.len() < arity {
-            return Err(ParseError::MissingArgs { func: format!("<arity {}>", arity), span });
+            return Err(ParseError::InternalError {
+                reason: format!("{} argument(s) expected on the output stack, found {}", arity, output.len()),
+                span,
+            });
         }
         let start = output.len() - arity;
         let args  = output.drain(start..).map(Rc::new).collect();
@@ -440,37 +460,40 @@ impl<T: ComplexNum> AstNode<T> {
             // diff(f, x) — default order 1
             2 => 1,
             // diff(f, x, n) — explicit order
-            3 => match output.pop() {
-                Some(Self::Number { value: z, .. }) => {
-                    if !z.im().is_zero() || !z.re().is_i32_compatible() {
-                        return Err(ParseError::InvalidDerivativeOrder { span, order: format!("{:?}", z) });
-                    }
-                    let order = z.re().to_i32();
-                    if order > i8::MAX as i32 || order < 1 {
-                        return Err(ParseError::InvalidDerivativeOrder { span, order: format!("{:?}", z) });
-                    }
-                    order
-                }
-                Some(other) => return Err(ParseError::InvalidDerivative {
-                    span,
-                    reason: format!("expected Number as order, got {:?}", other),
-                }),
-                None => return Err(ParseError::InvalidDerivative {
+            3 => {
+                let node = output.pop().ok_or(ParseError::InvalidDerivative {
                     span,
                     reason: "missing order".into(),
-                }),
+                })?;
+                // `-1` is a literal with a sign, so it is reported as an order out of range.
+                let Some(z) = node.signed_literal() else {
+                    return Err(ParseError::InvalidDerivative {
+                        span: node.extent(),
+                        reason: "the order must be an integer literal, such as 2".into(),
+                    });
+                };
+                // The builder fills in `order` with the source text of the span.
+                let invalid_order = || ParseError::InvalidDerivativeOrder { span: node.extent(), order: String::new() };
+                if !z.im().is_zero() || !z.re().is_i32_compatible() {
+                    return Err(invalid_order());
+                }
+                let order = z.re().to_i32();
+                if order > i8::MAX as i32 || order < 1 {
+                    return Err(invalid_order());
+                }
+                order
             },
             n => return Err(ParseError::InvalidDerivative {
                 span,
-                reason: format!("expected 2 or 3 arguments (diff(f, x) or diff(f, x, n)), got {n}"),
+                reason: format!("diff takes 2 or 3 arguments (diff(f, x) or diff(f, x, n)), but {n} were given"),
             }),
         };
 
         let var_idx = match output.pop() {
             Some(Self::Argument { index, .. }) => index,
             Some(other) => return Err(ParseError::InvalidDerivative {
-                span,
-                reason: format!("expected Argument as variable, got {:?}", other),
+                span: other.extent(),
+                reason: "the variable must be an argument name, such as x in diff(f, x)".into(),
             }),
             None => return Err(ParseError::InvalidDerivative {
                 span,
@@ -504,8 +527,12 @@ impl<T: ComplexNum> AstNode<T> {
 
         match output.len() {
             1 => Ok(output.pop().unwrap()),
-            0 => Err(ParseError::WrongReturn("no AST node produced".into())),
-            _ => Err(ParseError::WrongReturn("too many AST nodes remaining".into())),
+            0 => Err(ParseError::EmptyFormula),
+            // Two values side by side are rejected while the tokens are processed.
+            _ => Err(ParseError::InternalError {
+                reason: format!("{} expressions remain after parsing", output.len()),
+                span: output[1].extent(),
+            }),
         }
     }
 }

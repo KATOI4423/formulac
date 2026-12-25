@@ -185,6 +185,24 @@ impl<T: ComplexNum> AstNode<T> {
         }
     }
 
+    /// Returns the span from the leftmost to the rightmost token of the tree.
+    ///
+    /// The span of a node covers only its operator or name (`+` in `x + 1`);
+    /// this covers the operands too (`x + 1`), but not a closing parenthesis.
+    pub(crate) fn extent(&self) -> Span {
+        let own = self.span();
+        let children: Vec<&Self> = match self {
+            Self::Number { .. } | Self::Argument { .. } => Vec::new(),
+            Self::UnaryOperator { expr, .. } | Self::Derivative { expr, .. } => vec![expr],
+            Self::BinaryOperator { left, right, .. } => vec![left, right],
+            Self::FunctionCall { args, .. } | Self::UserFunctionCall { args, .. }
+                => args.iter().map(|a| a.as_ref()).collect(),
+        };
+        children.into_iter().map(Self::extent).fold(own, |acc, s| {
+            Span::from(acc.start().min(s.start())..acc.end().max(s.end()))
+        })
+    }
+
     /// Returns the value of a numeric literal and the signs in front of it
     /// (`4`, `-4`, `+-4`), or `None` for any other tree.
     ///

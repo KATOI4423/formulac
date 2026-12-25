@@ -47,7 +47,6 @@ use crate::functions::{
     FunctionKind,
     UserFn,
 };
-use crate::lexer::Span;
 use crate::operators::{
     BinaryOperatorKind,
     UnaryOperatorKind,
@@ -191,7 +190,7 @@ impl<T: ComplexNum, const N: usize> Expr<T, N> {
     ///
     /// # Errors
     ///
-    /// - [`ParseError::InvalidDerivative`] if `index` is not less than `N`.
+    /// - [`ParseError::ArgumentIndexOutOfRange`] if `index` is not less than `N`.
     /// - The errors that `diff(...)` reports for the same tree, for example
     ///   when it contains a function that cannot be differentiated (`abs`,
     ///   `conj`) or a user-defined function without the needed derivative.
@@ -210,10 +209,7 @@ impl<T: ComplexNum, const N: usize> Expr<T, N> {
     /// ```
     pub fn differentiate(&self, index: usize) -> Result<Self, ParseError> {
         if index >= N {
-            return Err(ParseError::InvalidDerivative {
-                span: Span::from(0..0),
-                reason: format!("argument index {index} is out of range (the formula has {N} arguments)"),
-            });
+            return Err(ParseError::ArgumentIndexOutOfRange { index, arity: N });
         }
         let root = self.root.clone().differentiate(index)?;
         Ok(Self { root, args: Rc::clone(&self.args) })
@@ -963,7 +959,7 @@ mod tests {
 
     #[test]
     fn differentiate_errors() {
-        assert!(matches!(parse("x").differentiate(2), Err(ParseError::InvalidDerivative { .. })));
+        assert_eq!(parse("x").differentiate(2).unwrap_err(), ParseError::ArgumentIndexOutOfRange { index: 2, arity: 2 });
         assert!(parse("abs(x)").differentiate(0).is_err());
     }
 

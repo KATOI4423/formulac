@@ -424,8 +424,10 @@ a numeric literal (including the imaginary unit `i`), `diff`, an argument given 
 a constant given to `Builder::with_constants`, a built-in constant, a built-in function,
 then a user-defined function. For example, `Builder::new("E + 1", ["E"])`
 uses the argument `E`, and `with_constants([("E", ...)])` replaces the built-in `E`.
-`i` and `diff` cannot be used as argument names, and a user-defined function named like
-a built-in function (e.g. `sin`) is never called.
+A name that could therefore never be used makes `parse()` and `compile()` return
+`ParseError::NameConflict`: an argument given twice, an argument or a constant named `i`
+or `diff`, and a user-defined function named like an argument, a constant or a built-in
+function (e.g. `sin`).
 
 ### Available unary operators
 

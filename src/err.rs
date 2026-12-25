@@ -3,7 +3,7 @@
 //! Error types used throughout the library.
 //!
 //! This module defines errors that can occur during formula parsing,
-//! simplification, differentiation, and user-defined function initialization.
+//! differentiation, and user-defined function initialization.
 //!
 //! - [`ParseError`] represents errors encountered while processing formulas.
 //! - [`InitializeError`] represents errors encountered when initializing
@@ -13,12 +13,15 @@ use thiserror::Error;
 
 use crate::lexer::Span;
 
-/// Errors that can occur while parsing, simplifying, or differentiating a formula.
+/// Errors that can occur while parsing or differentiating a formula.
+///
+/// The messages (`Display`) are written for the person who wrote the formula,
+/// and the spans are byte offsets into the formula string.
 #[non_exhaustive]
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq, Eq, Hash)]
 pub enum ParseError {
-    /// Unknown lexeme found.
-    #[error("Unknown: {str} at {span}")]
+    /// The formula contains text that is not a number, name, operator or parenthesis.
+    #[error("unknown token '{str}' at {span}")]
     UnknownToken {
         /// The unrecognized source text.
         str: String,
@@ -26,8 +29,8 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// Internal Error
-    #[error("Internal Error at {span}: {reason}")]
+    /// formulac reached a state that should be impossible. This is a bug in formulac.
+    #[error("internal error at {span}: {reason} (this is a bug in formulac)")]
     InternalError {
         /// A description of the internal failure.
         reason: String,
@@ -35,12 +38,12 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// The return value is wrong
-    #[error("Return value parsed is wrong: {0}")]
-    WrongReturn(String),
+    /// The formula is empty or contains only whitespace.
+    #[error("the formula is empty")]
+    EmptyFormula,
 
-    /// Invalid formula use
-    #[error("Invalid formula at {span}: {reason}")]
+    /// The formula is not well formed, for example `(x`, `x y` or `x,`.
+    #[error("invalid formula at {span}: {reason}")]
     InvalidFormula {
         /// A description of why the formula is invalid.
         reason: String,
@@ -48,17 +51,21 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// Missing function arguments
-    #[error("Missing function arguments for {func} at {span}")]
-    MissingArgs {
-        /// The function for which arguments are missing.
+    /// A function is called with the wrong number of arguments.
+    #[error("'{func}' takes {expected} argument(s), but {found} were given at {span}")]
+    WrongArgumentCount {
+        /// The name of the function.
         func: String,
-        /// The source span of the function call.
+        /// The number of arguments the function takes.
+        expected: usize,
+        /// The number of arguments in the call.
+        found: usize,
+        /// The source span of the function name.
         span: Span,
     },
 
-    /// Missing right operand for binary operator
-    #[error("Missing right operand for {operator} at {span}")]
+    /// A binary operator has no right operand, as in `x +`.
+    #[error("missing right operand of '{operator}' at {span}")]
     MissingRightOperator {
         /// The binary operator missing its right operand.
         operator: String,
@@ -66,8 +73,8 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// Missing left operand for binary operator
-    #[error("Missing left operand for {operator} at {span}")]
+    /// A binary operator has no left operand.
+    #[error("missing left operand of '{operator}' at {span}")]
     MissingLeftOperator {
         /// The binary operator missing its left operand.
         operator: String,
@@ -75,8 +82,9 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// Derivative undefined for X_i
-    #[error("Undefined derivative of {func} for {idx} at {span}")]
+    /// A user-defined function is differentiated with respect to an argument
+    /// for which no derivative is registered.
+    #[error("no derivative of '{func}' is registered for its argument {idx} at {span}")]
     DerivativeUndefined {
         /// The function whose derivative is unavailable.
         func: String,
@@ -86,8 +94,8 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// Invalid derivation use
-    #[error("Invalid derivative at {span}: {reason}")]
+    /// `diff(...)` is used incorrectly, or the expression cannot be differentiated.
+    #[error("invalid derivative at {span}: {reason}")]
     InvalidDerivative {
         /// The source span associated with the invalid derivative expression.
         span: Span,
@@ -95,22 +103,50 @@ pub enum ParseError {
         reason: String,
     },
 
-    /// The order of a derivative must be an integer
-    #[error("Invalid derivative order {order} at {span}")]
+    /// The order of `diff(f, x, n)` is not an integer from 1 to 127.
+    #[error("the order of a derivative must be an integer from 1 to 127, but it is {order} at {span}")]
     InvalidDerivativeOrder {
-        /// The source span containing the invalid order.
+        /// The source span of the order.
         span: Span,
-        /// The source text supplied as the derivative order.
+        /// The source text of the order.
         order: String,
+    },
+
+    /// [`Builder::compile_with_derivative`](crate::Builder::compile_with_derivative)
+    /// was given a name that is not an argument of the formula.
+    #[error("'{name}' is not an argument of the formula")]
+    UnknownArgument {
+        /// The name that was given.
+        name: String,
+    },
+
+    /// [`Expr::differentiate`](crate::Expr::differentiate) was given an argument
+    /// index that is not less than the number of arguments.
+    #[error("argument index {index} is out of range for a formula with {arity} argument(s)")]
+    ArgumentIndexOutOfRange {
+        /// The index that was given.
+        index: usize,
+        /// The number of arguments of the formula.
+        arity: usize,
+    },
+
+    /// A name given to the builder could never be used in the formula, such as
+    /// an argument named `i` or a user-defined function named `sin`.
+    #[error("the name '{name}' cannot be used: {reason}")]
+    NameConflict {
+        /// The name.
+        name: String,
+        /// Why the name cannot be used.
+        reason: String,
     },
 }
 
 /// Errors that can occur while initializing a user-defined function.
 #[non_exhaustive]
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq, Eq, Hash)]
 pub enum InitializeError
 {
-    #[error("Mismatched number of derivatives ({number}): expected {expected}")]
+    #[error("expected {expected} derivative(s), one per argument, but {number} were given")]
     /// The number of supplied derivative functions does not match the
     /// function's arity.
     DerivativesNumberMismatched {
