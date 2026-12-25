@@ -368,9 +368,12 @@ impl<T: ComplexNum> AstNode<T> {
                 }
                 other => (other, T::one()),
             };
-            match map.iter_mut().find(|(b, _)| b.structurally_eq(&base)) {
-                Some((_, e)) => *e = e.clone() + exp,
-                None         => map.push((base, exp)),
+            let merged = map.iter_mut()
+                .filter(|(b, _)| b.structurally_eq(&base))
+                .find_map(|(_, e)| Self::add_exponents(e, &exp).map(|sum| (e, sum)));
+            match merged {
+                Some((e, sum)) => *e = sum,
+                None           => map.push((base, exp)),
             }
         }
 
@@ -414,6 +417,27 @@ impl<T: ComplexNum> AstNode<T> {
 
     // ── power ────────────────────────────────────────────────────────────────
 
+    /// Returns `value` as an integer exponent, if it is in the `i32` range and
+    /// `T::Real` holds it exactly.
+    ///
+    /// A type with a narrow mantissa (such as `f32` above 2^24) would round the
+    /// exponent, which changes the value of `x^n` (`(-1)^n` changes sign).
+    fn exact_int_exponent(value: Option<i32>) -> Option<T> {
+        let value = value?;
+        let exp = T::from(T::Real::from_i32(value));
+        (Self::is_i32_compatible(&exp) && exp.re().to_i32() == value).then_some(exp)
+    }
+
+    /// Returns `a + b` for the exponents of `x^a * x^b`, or `None` when the
+    /// integer sum is not an exact integer exponent.
+    fn add_exponents(a: &T, b: &T) -> Option<T> {
+        if Self::is_i32_compatible(a) && Self::is_i32_compatible(b) {
+            Self::exact_int_exponent(a.re().to_i32().checked_add(b.re().to_i32()))
+        } else {
+            Some(a.clone() + b.clone())
+        }
+    }
+
     fn fold_pow(base: Self, exp: Self) -> Self
     {
         let mut base = base.simplify();
@@ -433,13 +457,20 @@ impl<T: ComplexNum> AstNode<T> {
                 break;
             };
 
-            let inner_exp = Self::unwrap_rc(args[1].clone());
-            if !matches!(&inner_exp, Self::Number { value, .. } if Self::is_i32_compatible(value)) {
+            let Self::Number { value: inner_exp, span } = Self::unwrap_rc(args[1].clone()) else {
+                break;
+            };
+            let Self::Number { value: outer_exp, .. } = &exp else { unreachable!() };
+            if !Self::is_i32_compatible(&inner_exp) {
                 break;
             }
+            let product = inner_exp.re().to_i32().checked_mul(outer_exp.re().to_i32());
+            let Some(product) = Self::exact_int_exponent(product) else {
+                break;
+            };
 
             let inner_base = Self::unwrap_rc(args[0].clone());
-            exp  = inner_exp.mul(exp).simplify();
+            exp  = Self::Number { value: product, span };
             base = inner_base.simplify();
         }
 
@@ -498,17 +529,10 @@ impl<T: ComplexNum> AstNode<T> {
             let exp_i32 = exp_value.re().to_i32();
             let inner_exp = inner_exp.re().to_i32();
 
-            // not fold when (a * b) is not within i32-range.
-            let Some(value) = inner_exp.checked_mul(exp_i32) else {
+            // Do not fold when a * b is out of the i32 range or `T::Real` cannot hold it.
+            let Some(folded) = Self::exact_int_exponent(inner_exp.checked_mul(exp_i32)) else {
                 break
             };
-
-            // The exponent is stored as a `T`. Do not fold when `T::Real` cannot
-            // hold it exactly (e.g. f32 above 2^24), or the exponent would change.
-            let folded = T::from(T::Real::from_i32(value));
-            if !Self::is_i32_compatible(&folded) || folded.re().to_i32() != value {
-                break
-            }
 
             let inner_base = Self::unwrap_rc(args[0].clone());
             exp  = Self::Number { value: folded, span };
@@ -967,6 +991,27 @@ mod fold_tests {
         let x = x_at(0);
         let result = x.clone().powi(4097).powi(4097).simplify();
         assert!(result.structurally_eq(&x.powi(16785409)), "{result:?}");
+    }
+
+    #[test]
+    fn integer_exponents_that_f32_cannot_hold_are_not_folded() {
+        // 4097 * 4097 = 16785409 and 2^24 + 1 are odd and above 2^24, so f32 would
+        // round them to an even exponent and change the sign of (-1)^n.
+        let x = AstNode::<Complex<f32>>::Argument { index: 0, span: Span::from(0..1) };
+        let n = |v: f32| AstNode::Number { value: Complex::new(v, 0.0), span: Span::from(0..1) };
+        let cases = [
+            // (-1)^(4097*4097) = -1
+            (x.clone().pow(n(4097.0)).pow(n(4097.0)), -1.0),
+            // (-1)^(4097*4097 + 1) = 1
+            (x.clone().pow(n(4097.0)).pow(n(4097.0)) * x.clone(), 1.0),
+            // (-1)^(2^24 + 1) = -1
+            (x.clone().pow(n(16777216.0)) * x.clone(), -1.0),
+        ];
+        for (ast, expected) in cases {
+            let program = ast.clone().simplify().compile();
+            let value = crate::CompiledFormula::<_, 1>::from_program(program).eval(&[Complex::new(-1.0f32, 0.0)]);
+            assert_eq!(value.re, expected, "{ast:?}");
+        }
     }
 
     #[test]
