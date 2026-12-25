@@ -118,5 +118,16 @@ pub enum InitializeError
         expected: usize,
         /// The number of derivatives that was supplied.
         number: usize,
-    }
+    },
+
+    /// A derivative function does not take as many arguments as the function.
+    #[error("derivative {index} takes {found} arguments, but the function takes {expected}")]
+    DerivativeArityMismatched {
+        /// The zero-based index of the derivative in the supplied list.
+        index: usize,
+        /// The number of arguments of the function.
+        expected: usize,
+        /// The number of arguments of the derivative.
+        found: usize,
+    },
 }

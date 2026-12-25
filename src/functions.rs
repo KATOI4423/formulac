@@ -293,7 +293,14 @@ impl<T: ComplexNum> UserFn<T> {
 
     /// Attaches derivative functions, one per argument.
     ///
-    /// The length of `diffs` must equal `self.arity`.
+    /// The `i`-th function is the partial derivative with respect to the `i`-th
+    /// argument, and takes the same arguments as `self`.
+    ///
+    /// # Errors
+    /// - [`InitializeError::DerivativesNumberMismatched`] if `diffs` does not
+    ///   contain exactly one function per argument.
+    /// - [`InitializeError::DerivativeArityMismatched`] if a function in `diffs`
+    ///   does not take as many arguments as `self`.
     ///
     /// # Examples
     ///
@@ -308,13 +315,18 @@ impl<T: ComplexNum> UserFn<T> {
     /// let f = UserFn::new(
     ///     "square",
     ///     |[x]: [Complex<f64>; 1]| x * x,
-    /// ).with_derivative([df]);
+    /// ).with_derivative([df]).unwrap();
     /// ```
     pub fn with_derivative(mut self, diffs: impl IntoIterator<Item = Self>) -> Result<Self, InitializeError> {
         let diffs: Vec<Self> = diffs.into_iter().collect();
         if diffs.len() != self.inner.arity {
             return Err(InitializeError::DerivativesNumberMismatched {
                 expected: self.inner.arity, number: diffs.len()
+            });
+        }
+        if let Some((index, d)) = diffs.iter().enumerate().find(|(_, d)| d.inner.arity != self.inner.arity) {
+            return Err(InitializeError::DerivativeArityMismatched {
+                index, expected: self.inner.arity, found: d.inner.arity,
             });
         }
         Arc::make_mut(&mut self.inner).deriv = diffs;
@@ -495,6 +507,33 @@ mod userfn_tests {
         let result = deriv.apply(vec![c(4.0, 0.0)]);
         assert_abs_diff_eq!(result.re, 8.0, epsilon = 1e-12);
         assert_abs_diff_eq!(result.im, 0.0, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn derivative_with_wrong_arity_is_rejected() {
+        let f = UserFn::new("f", |[x] : [Complex<f64>; 1]| x * x);
+        let df = UserFn::new("df", |[x, y] : [Complex<f64>; 2]| x + y);
+        assert_eq!(
+            f.with_derivative([df]).unwrap_err(),
+            InitializeError::DerivativeArityMismatched { index: 0, expected: 1, found: 2 },
+        );
+
+        let g = UserFn::new("g", |[x, y] : [Complex<f64>; 2]| x * y);
+        let dg0 = UserFn::new("dg0", |[_, y] : [Complex<f64>; 2]| y);
+        let dg1 = UserFn::new("dg1", |[x] : [Complex<f64>; 1]| x);
+        assert_eq!(
+            g.with_derivative([dg0, dg1]).unwrap_err(),
+            InitializeError::DerivativeArityMismatched { index: 1, expected: 2, found: 1 },
+        );
+    }
+
+    #[test]
+    fn derivative_count_mismatch_is_rejected() {
+        let f = UserFn::new("f", |[x] : [Complex<f64>; 1]| x * x);
+        assert_eq!(
+            f.with_derivative([]).unwrap_err(),
+            InitializeError::DerivativesNumberMismatched { expected: 1, number: 0 },
+        );
     }
 
     #[test]
