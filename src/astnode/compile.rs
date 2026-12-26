@@ -8,7 +8,7 @@
 //! and emits instructions in evaluation order. [`AstNode::compile_all`] does
 //! the same for several trees in one program. A subexpression that occurs more
 //! than once, in one tree or across trees, is evaluated once (see [`Emitter`]).
-//! The resulting instruction sequence is consumed by the executor in [`builder`].
+//! The resulting instruction sequence is consumed by the executor in [`crate::Builder`].
 
 use std::collections::{
     BTreeMap,

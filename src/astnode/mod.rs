@@ -4,7 +4,7 @@
 //!
 //! ## Submodules
 //! - [`core`]: [`AstNode`] enum definition and node construction helpers
-//! - [`parser`]: Shunting-Yard parsing from [`Lexeme`]s into an [`AstNode`] tree
+//! - [`parser`]: Shunting-Yard parsing from [`crate::lexer::Lexeme`]s into an [`AstNode`] tree
 //! - [`simplify`]: Constant folding and algebraic simplification
 //! - [`diff`]: Symbolic differentiation
 //! - [`horner`]: Rewriting polynomials into Horner form before compilation
