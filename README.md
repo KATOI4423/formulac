@@ -395,6 +395,11 @@ Notes:
   - `T` itself does not have to be `Send` or `Sync`; such a formula is simply used on one thread.
   - The only mutable state is the `Scratch` buffer: give each thread its own.
 
+- Formulas are nested at most 128 levels deep by default:
+  - Parsing, simplifying, differentiating and compiling are recursive, and a formula nested too deeply would overflow the thread's stack and abort the process. Such a formula is rejected with `ParseError::TooDeep` instead.
+  - Every operator and function call is a level, so a sum of 200 terms is 200 levels deep; parentheses are not. Derivatives taken with `diff` count with their own depth, which grows with the order.
+  - The default leaves room for a derivative on a 2 MiB thread stack in a debug build. On a thread with a larger stack, raise it with `Builder::with_max_depth`.
+
 ### Available mathematical constants
 
 | String | Value | Description |

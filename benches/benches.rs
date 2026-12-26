@@ -39,6 +39,11 @@ use std::hint::black_box;
 
 type C = Complex<f64>;
 
+/// The depth limit for the generated formulas, which nest a little over 1000 levels
+/// (1000 terms, each a few levels deep). Criterion runs on the main thread, whose
+/// stack (8 MiB on Linux) is large enough for them in a release build.
+const MAX_DEPTH: usize = 1100;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Formula generators
 // ─────────────────────────────────────────────────────────────────────────────
@@ -244,7 +249,7 @@ fn compile_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl F
         g.sample_size(10);
     }
     for &n in sizes {
-        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]);
+        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).with_max_depth(MAX_DEPTH);
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
             b.iter(|| black_box(builder.compile()))
         });
@@ -257,7 +262,7 @@ fn eval_scaling(c: &mut Criterion, group: &str, sizes: &[usize], make: impl Fn(u
     let x = Complex::new(0.7, 0.1);
     let mut g = c.benchmark_group(group);
     for &n in sizes {
-        let expr = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).compile().unwrap();
+        let expr = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).with_max_depth(MAX_DEPTH).compile().unwrap();
         let mut scratch = expr.new_scratch();
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
             b.iter(|| expr.eval_with_scratch(black_box(&[x]), &mut scratch))
@@ -338,7 +343,7 @@ fn compile_scaling_with_derivative(c: &mut Criterion, group: &str, sizes: &[usiz
     let mut g = c.benchmark_group(group);
     g.sample_size(10);
     for &n in sizes {
-        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]);
+        let builder = Builder::<Complex<f64>, 1>::new(&make(n), ["x"]).with_max_depth(MAX_DEPTH);
         g.bench_function(BenchmarkId::from_parameter(n), |b| {
             b.iter(|| black_box(builder.compile_with_derivative("x")))
         });

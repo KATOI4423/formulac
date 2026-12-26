@@ -28,6 +28,9 @@ use crate::token::{
     UserFnTable,
 };
 
+/// The default limit on how deeply a formula can be nested; see [`Builder::with_max_depth`].
+pub const DEFAULT_MAX_DEPTH: usize = 128;
+
 #[derive(Debug, Clone)]
 /// Configures and compiles a mathematical expression.
 ///
@@ -52,6 +55,7 @@ pub struct Builder<T: ComplexNum, const N: usize>
     args: [String; N],
     constants: Constants<T>,
     usrs: UserFnTable<T>,
+    max_depth: usize,
 }
 
 impl<T: ComplexNum, const N: usize> Builder<T, N>
@@ -87,6 +91,7 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
             args: arg_names.map(|arg| arg.to_string()),
             constants: Constants::default(),
             usrs: UserFnTable::new(),
+            max_depth: DEFAULT_MAX_DEPTH,
         }
     }
 
@@ -160,6 +165,42 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         self
     }
 
+    /// Sets how deeply the formula can be nested. The default is [`DEFAULT_MAX_DEPTH`].
+    ///
+    /// Parsing, simplifying, differentiating and compiling are recursive, so a
+    /// formula nested too deeply would overflow the thread's stack, which aborts
+    /// the process. A formula deeper than the limit is rejected with
+    /// [`ParseError::TooDeep`] instead.
+    ///
+    /// The depth is the number of nodes on the longest path from the top of the
+    /// formula to a number or an argument: `x` is 1 level deep, `sin(x)` 2 and
+    /// `x + y * z` 3. A chain of the same operator nests too, so `x + x + x`
+    /// is 3 levels deep. A derivative taken with `diff` in the formula takes the
+    /// place of `diff(...)` and counts with its own depth, which can be greater
+    /// than that of the expression; each order of a derivative is checked.
+    ///
+    /// The default leaves room for compiling with a derivative on a 2 MiB thread
+    /// stack (the default for spawned threads), also in a debug build. Raise it
+    /// only when the formula runs on a thread with a larger stack: differentiating
+    /// can take about 10 KiB of stack per level in a debug build, less in a release
+    /// build, depending on `T`.
+    ///
+    /// # Example
+    /// ```rust
+    /// use formulac::{Builder, err::ParseError};
+    /// use num_complex::Complex;
+    ///
+    /// let formula = vec!["x"; 200].join(" + ");
+    /// let builder = Builder::<Complex<f64>, 1>::new(&formula, ["x"]);
+    /// assert!(matches!(builder.compile(), Err(ParseError::TooDeep { .. })));
+    /// assert!(builder.with_max_depth(200).compile().is_ok());
+    /// ```
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self
+    {
+        self.max_depth = max_depth;
+        self
+    }
+
     /// Returns the names of the constants the formula can use: the built-in
     /// constants, then those given to [`with_constants`](Self::with_constants)
     /// in name order (a name that replaces a built-in constant is listed once).
@@ -225,7 +266,7 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         self.check_names()?;
         let lexemes = lexer::from(&self.formula);
         let args: Vec<&str> = self.args.iter().map(|arg| arg.as_str()).collect();
-        AstNode::from(&lexemes, &args, &self.constants, &self.usrs)
+        AstNode::parse(&lexemes, &args, &self.constants, &self.usrs, self.max_depth)
             .map_err(|e| match e {
                 // The parser knows only the span of the order; take its text from the formula.
                 ParseError::InvalidDerivativeOrder { span, .. } => ParseError::InvalidDerivativeOrder {
@@ -1510,6 +1551,53 @@ mod error_test {
     }
 
     #[test]
+    fn formulas_deeper_than_the_limit_are_rejected() {
+        let sum = |n: usize| vec!["x"; n].join("+");
+        let too_deep = |formula: &str, max_depth: usize| Builder::<C, 1>::new(formula, ["x"])
+            .with_max_depth(max_depth).compile();
+
+        // A chain of n terms is n levels deep.
+        assert!(too_deep(&sum(DEFAULT_MAX_DEPTH), DEFAULT_MAX_DEPTH).is_ok());
+        let formula = sum(DEFAULT_MAX_DEPTH + 1);
+        let e = too_deep(&formula, DEFAULT_MAX_DEPTH).unwrap_err();
+        assert!(matches!(e, ParseError::TooDeep { max_depth: DEFAULT_MAX_DEPTH, .. }), "{e:?}");
+        // The span is the operator that went past the limit: the last one.
+        assert_eq!(e.span().unwrap().start(), formula.rfind('+').unwrap());
+
+        assert!(too_deep("sin(sin(x))", 3).is_ok());
+        assert!(matches!(too_deep("sin(sin(x))", 2), Err(ParseError::TooDeep { .. })));
+        assert!(matches!(too_deep("-x", 1), Err(ParseError::TooDeep { .. })));
+        assert!(matches!(too_deep("x", 0), Err(ParseError::TooDeep { .. })));
+
+        // Parentheses do not add a level.
+        let parens = format!("{}x{}", "(".repeat(1000), ")".repeat(1000));
+        assert!(too_deep(&parens, 1).is_ok());
+
+        // A formula far deeper than the limit fails without overflowing the stack.
+        let nested = format!("{}x{}", "sin(".repeat(100_000), ")".repeat(100_000));
+        assert!(matches!(too_deep(&nested, DEFAULT_MAX_DEPTH), Err(ParseError::TooDeep { .. })));
+    }
+
+    #[test]
+    fn derivatives_deeper_than_the_limit_are_rejected() {
+        // The derivatives of z^3/(z^2+1) get deeper with each order:
+        // the 9th is 129 levels deep, past the default limit.
+        let compile = |order: usize| Builder::<C, 1>::new(&format!("diff(z^3/(z^2+1), z, {order})"), ["z"]).compile();
+        assert!(compile(8).is_ok());
+        let e = compile(11).unwrap_err();
+        assert!(matches!(e, ParseError::TooDeep { .. }), "{e:?}");
+        assert_eq!(e.span().unwrap().range(), 0..4); // `diff`
+
+        // The derivative of sin(z), cos(z), is 2 levels deep; diff(...) is replaced by it.
+        let builder = Builder::<C, 1>::new("diff(sin(z), z)", ["z"]);
+        let compile = |max_depth| builder.clone().with_max_depth(max_depth).compile();
+        assert!(compile(2).is_ok());
+        assert!(matches!(compile(1), Err(ParseError::TooDeep { .. })));
+        // The derivative of z*z*z*z (4 levels) is 4*powi(z, 3) (3 levels).
+        assert!(Builder::<C, 1>::new("diff(z*z*z*z, z) + 1", ["z"]).with_max_depth(4).compile().is_ok());
+    }
+
+    #[test]
     fn span_points_into_the_formula() {
         for (formula, text) in [("1 + @", "@"), ("sin()", "sin"), ("diff(x, x, 200)", "200"), ("x +", "+")] {
             let span = err(formula).span().unwrap_or_else(|| panic!("{formula}: no span"));
@@ -1665,10 +1753,12 @@ mod issue_test {
         }
 
         // check issue's formula
+        // The 10th derivative of z^3/(z^2+1) is 230 levels deep, deeper than the default limit.
         for formula in ["exp(z)*sin(z)*z^3", "z^3/(z^2+1)", "diff(exp(z) * sin(z), z, 4)"] {
             for order in 6..=10 {
                 let formula = format!("diff({formula}, z, {order})");
                 let expr = Builder::new(&formula, ["z"])
+                    .with_max_depth(256)
                     .compile().unwrap();
                 let result = expr.eval(&[z]);
                 assert!(result.is_finite());

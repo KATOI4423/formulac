@@ -137,6 +137,19 @@ pub enum ParseError {
         /// Why the name cannot be used.
         reason: String,
     },
+
+    /// The formula is nested deeper than the limit set with
+    /// [`Builder::with_max_depth`](crate::Builder::with_max_depth).
+    ///
+    /// Every operator, function call and `diff` adds a level, so a sum of
+    /// many terms (`x + x + ... + x`) is as deep as it has terms.
+    #[error("the formula is nested more than {max_depth} levels deep at {span}")]
+    TooDeep {
+        /// The limit.
+        max_depth: usize,
+        /// The source span of the operator, function or `diff` that went past the limit.
+        span: Span,
+    },
 }
 
 impl ParseError {
@@ -156,6 +169,7 @@ impl ParseError {
             | Self::DerivativeUndefined { span, .. }
             | Self::InvalidDerivative { span, .. }
             | Self::InvalidDerivativeOrder { span, .. }
+            | Self::TooDeep { span, .. }
             => Some(*span),
             Self::EmptyFormula
             | Self::UnknownArgument { .. }

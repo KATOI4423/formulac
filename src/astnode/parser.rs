@@ -19,6 +19,8 @@ use num_traits::{
 };
 
 use crate::astnode::AstNode;
+#[cfg(test)]
+use crate::builder::DEFAULT_MAX_DEPTH;
 use crate::constants::Constants;
 use crate::core::{
     ComplexNum,
@@ -39,6 +41,62 @@ use crate::token::{
     UserFnTable,
 };
 
+/// The output stack of the parser: the trees built so far, with their depths.
+///
+/// Every tree is checked against the depth limit when it is built, so a formula
+/// that is too deep is rejected before a tree deeper than the limit exists:
+/// the recursive passes after parsing (and dropping the tree) need a stack in
+/// proportion to the depth.
+struct Output<T: ComplexNum> {
+    nodes: Vec<(AstNode<T>, usize)>,
+    max_depth: usize,
+}
+
+impl<T: ComplexNum> Output<T> {
+    fn new(max_depth: usize) -> Self {
+        Self { nodes: Vec::new(), max_depth }
+    }
+
+    fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Pushes a tree of the given depth; `span` is reported if it is too deep.
+    fn push(&mut self, node: AstNode<T>, depth: usize, span: Span) -> Result<(), ParseError> {
+        if depth > self.max_depth {
+            return Err(ParseError::TooDeep { max_depth: self.max_depth, span });
+        }
+        self.nodes.push((node, depth));
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<(AstNode<T>, usize)> {
+        self.nodes.pop()
+    }
+
+    /// Removes the last `n` trees (the caller checks there are `n`) and returns
+    /// them in order, with the greatest of their depths.
+    fn pop_n(&mut self, n: usize) -> (Vec<Rc<AstNode<T>>>, usize) {
+        let start = self.nodes.len() - n;
+        let mut max = 0;
+        let nodes = self.nodes.drain(start..).map(|(node, depth)| {
+            max = max.max(depth);
+            Rc::new(node)
+        }).collect();
+        (nodes, max)
+    }
+}
+
+#[cfg(test)]
+impl<T: ComplexNum> From<Vec<AstNode<T>>> for Output<T> {
+    fn from(nodes: Vec<AstNode<T>>) -> Self {
+        Self {
+            nodes: nodes.into_iter().map(|node| { let depth = node.depth(); (node, depth) }).collect(),
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
 // Parenthesis state of the parser: one per open `(`
 struct ParenState {
     comma_count: usize,
@@ -46,7 +104,9 @@ struct ParenState {
 }
 
 impl<T: ComplexNum> AstNode<T> {
-    /// Parses a slice of `Lexeme`s into an AST using a shunting-yard algorithm.
+    /// Parses a slice of `Lexeme`s into an AST using a shunting-yard algorithm,
+    /// with the default depth limit.
+    #[cfg(test)]
     pub(crate) fn from(
         lexemes:   &[Lexeme],
         args:      &[&str],
@@ -54,8 +114,23 @@ impl<T: ComplexNum> AstNode<T> {
         users:     &UserFnTable<T>,
     ) -> Result<Self, ParseError>
     {
+        Self::parse(lexemes, args, constants, users, DEFAULT_MAX_DEPTH)
+    }
+
+    /// Parses a slice of `Lexeme`s into an AST using a shunting-yard algorithm.
+    ///
+    /// Fails with [`ParseError::TooDeep`] if a tree, including a derivative taken
+    /// with `diff`, would be deeper than `max_depth` (see [`AstNode::depth`]).
+    pub(crate) fn parse(
+        lexemes:   &[Lexeme],
+        args:      &[&str],
+        constants: &Constants<T>,
+        users:     &UserFnTable<T>,
+        max_depth: usize,
+    ) -> Result<Self, ParseError>
+    {
         let (mut output, mut ops)
-            = Self::process_tokens(lexemes, args, constants, users)?;
+            = Self::process_tokens(lexemes, args, constants, users, max_depth)?;
         Self::finalize_parsing(&mut output, &mut ops)
     }
 
@@ -66,9 +141,10 @@ impl<T: ComplexNum> AstNode<T> {
         args: &[&str],
         constants: &Constants<T>,
         users: &UserFnTable<T>,
-    ) -> Result<(Vec<Self>, Vec<Token<T>>), ParseError>
+        max_depth: usize,
+    ) -> Result<(Output<T>, Vec<Token<T>>), ParseError>
     {
-        let mut output: Vec<Self>  = Vec::new();
+        let mut output = Output::new(max_depth);
         let mut ops:    Vec<Token<T>> = Vec::new();
 
         // Tracks whether the previous token produced a value,
@@ -93,12 +169,12 @@ impl<T: ComplexNum> AstNode<T> {
             match token {
                 Token::Number { value, span } => {
                     Self::reject_juxtaposition(prev_is_value, span)?;
-                    output.push(Self::Number { value, span });
+                    output.push(Self::Number { value, span }, 1, span)?;
                     prev_is_value = true;
                 }
                 Token::Argument { index, span } => {
                     Self::reject_juxtaposition(prev_is_value, span)?;
-                    output.push(Self::Argument { index, span });
+                    output.push(Self::Argument { index, span }, 1, span)?;
                     prev_is_value = true;
                 }
                 Token::Operator { kind, span } => {
@@ -261,7 +337,7 @@ impl<T: ComplexNum> AstNode<T> {
 
     /// Pops higher-precedence binary operators from the stack, then pushes the new one.
     fn push_binary_op(
-        output: &mut Vec<Self>,
+        output: &mut Output<T>,
         ops:    &mut Vec<Token<T>>,
         kind:   OperatorKind,
         span:   Span,
@@ -291,7 +367,7 @@ impl<T: ComplexNum> AstNode<T> {
 
     /// Drains the entire op stack at end-of-input.
     fn flush_all(
-        output: &mut Vec<Self>,
+        output: &mut Output<T>,
         ops:    &mut Vec<Token<T>>,
     ) -> Result<(), ParseError>
     {
@@ -312,7 +388,7 @@ impl<T: ComplexNum> AstNode<T> {
     /// Pops and applies operators until a `(` is found, then resolves any
     /// pending function/diff call sitting just below the `(`.
     fn flush_until_lparen(
-        output: &mut Vec<Self>,
+        output: &mut Output<T>,
         ops:    &mut Vec<Token<T>>,
         lex:    &Lexeme,
         arg_count: usize,
@@ -356,7 +432,7 @@ impl<T: ComplexNum> AstNode<T> {
 
     /// Like `flush_until_lparen`, but leaves the `(` on the stack (used for `,`).
     fn flush_until_lparen_keep(
-        output: &mut Vec<Self>,
+        output: &mut Output<T>,
         ops:    &mut Vec<Token<T>>,
         lex:    &Lexeme,
     ) -> Result<(), ParseError>
@@ -379,7 +455,7 @@ impl<T: ComplexNum> AstNode<T> {
     // ── token application ────────────────────────────────────────────────────
 
     /// Dispatches a single token to the appropriate `apply_*` function.
-    fn apply_token(output: &mut Vec<Self>, token: Token<T>) -> Result<(), ParseError>
+    fn apply_token(output: &mut Output<T>, token: Token<T>) -> Result<(), ParseError>
     {
         let span = token.span();
         match token {
@@ -406,27 +482,26 @@ impl<T: ComplexNum> AstNode<T> {
         }
     }
 
-    fn apply_unary(output: &mut Vec<Self>, op: UnaryOperatorKind, span: Span) -> Result<(), ParseError> {
-        let expr = output.pop().ok_or(ParseError::InvalidFormula {
+    fn apply_unary(output: &mut Output<T>, op: UnaryOperatorKind, span: Span) -> Result<(), ParseError> {
+        let (expr, depth) = output.pop().ok_or(ParseError::InvalidFormula {
             reason: format!("missing operand of unary '{}'", op),
             span
         })?;
-        output.push(Self::UnaryOperator { kind: op, expr: Rc::new(expr), span });
-        Ok(())
+        output.push(Self::UnaryOperator { kind: op, expr: Rc::new(expr), span }, depth + 1, span)
     }
 
-    fn apply_binary(output: &mut Vec<Self>, op: BinaryOperatorKind, span: Span) -> Result<(), ParseError> {
-        let right = output.pop().ok_or(ParseError::MissingRightOperator { operator: op.to_string(), span })?;
-        let left  = output.pop().ok_or(ParseError::MissingLeftOperator  { operator: op.to_string(), span })?;
-        output.push(Self::BinaryOperator { kind: op, left: Rc::new(left), right: Rc::new(right), span });
-        Ok(())
+    fn apply_binary(output: &mut Output<T>, op: BinaryOperatorKind, span: Span) -> Result<(), ParseError> {
+        let (right, right_depth) = output.pop().ok_or(ParseError::MissingRightOperator { operator: op.to_string(), span })?;
+        let (left, left_depth)   = output.pop().ok_or(ParseError::MissingLeftOperator  { operator: op.to_string(), span })?;
+        let depth = left_depth.max(right_depth) + 1;
+        output.push(Self::BinaryOperator { kind: op, left: Rc::new(left), right: Rc::new(right), span }, depth, span)
     }
 
     /// Generic function-application helper shared by built-in and user-defined functions.
     ///
     /// Pops `arity` nodes from `output` in order and calls `make_node` to build the AST node.
     fn apply_fn<F>(
-        output:    &mut Vec<Self>,
+        output:    &mut Output<T>,
         arity:     usize,
         span: Span,
         make_node: F,
@@ -441,10 +516,8 @@ impl<T: ComplexNum> AstNode<T> {
                 span,
             });
         }
-        let start = output.len() - arity;
-        let args  = output.drain(start..).map(Rc::new).collect();
-        output.push(make_node(args));
-        Ok(())
+        let (args, depth) = output.pop_n(arity);
+        output.push(make_node(args), depth + 1, span)
     }
 
     /// Pops the arguments of `diff(...)` from `output`.
@@ -453,14 +526,14 @@ impl<T: ComplexNum> AstNode<T> {
     /// Only `diff(f, x)` (order 1) and `diff(f, x, n)` are accepted; checking
     /// `arg_count` keeps a missing comma such as `diff(f, x n)` from being
     /// taken as `diff(f, x, n)`.
-    fn parse_diff_args(output: &mut Vec<Self>, span: Span, arg_count: usize) -> Result<(AstNode<T>, usize, usize), ParseError>
+    fn parse_diff_args(output: &mut Output<T>, span: Span, arg_count: usize) -> Result<(AstNode<T>, usize, usize), ParseError>
     {
         let order = match arg_count {
             // diff(f, x) — default order 1
             2 => 1,
             // diff(f, x, n) — explicit order
             3 => {
-                let node = output.pop().ok_or(ParseError::InvalidDerivative {
+                let (node, _) = output.pop().ok_or(ParseError::InvalidDerivative {
                     span,
                     reason: "missing order".into(),
                 })?;
@@ -489,8 +562,8 @@ impl<T: ComplexNum> AstNode<T> {
         };
 
         let var_idx = match output.pop() {
-            Some(Self::Argument { index, .. }) => index,
-            Some(other) => return Err(ParseError::InvalidDerivative {
+            Some((Self::Argument { index, .. }, _)) => index,
+            Some((other, _)) => return Err(ParseError::InvalidDerivative {
                 span: other.extent(),
                 reason: "the variable must be an argument name, such as x in diff(f, x)".into(),
             }),
@@ -500,7 +573,7 @@ impl<T: ComplexNum> AstNode<T> {
             }),
         };
 
-        let expr = output.pop().ok_or(ParseError::InvalidDerivative {
+        let (expr, _) = output.pop().ok_or(ParseError::InvalidDerivative {
             span,
             reason: "missing expression to differentiate".into(),
         })?;
@@ -508,29 +581,35 @@ impl<T: ComplexNum> AstNode<T> {
         Ok((expr, var_idx, order as usize))
     }
 
-    fn apply_diff(output: &mut Vec<Self>, span: Span, arg_count: usize) -> Result<(), ParseError>
+    fn apply_diff(output: &mut Output<T>, span: Span, arg_count: usize) -> Result<(), ParseError>
     {
         let (mut expr, var, order) = Self::parse_diff_args(output, span, arg_count)?;
 
+        // A derivative can be deeper than the expression; check each one before
+        // it is differentiated again.
+        let mut depth = 0;
         for _ in 0..order {
             expr = expr.differentiate(var)?.simplify();
+            depth = expr.depth();
+            if depth > output.max_depth {
+                return Err(ParseError::TooDeep { max_depth: output.max_depth, span });
+            }
         }
-        output.push(expr);
-        Ok(())
+        output.push(expr, depth, span)
     }
 
-    fn finalize_parsing(output: &mut Vec<Self>, ops: &mut Vec<Token<T>>) -> Result<Self, ParseError>
+    fn finalize_parsing(output: &mut Output<T>, ops: &mut Vec<Token<T>>) -> Result<Self, ParseError>
     {
         // Drain the remaining operator stack.
         Self::flush_all(output, ops)?;
 
         match output.len() {
-            1 => Ok(output.pop().unwrap()),
+            1 => Ok(output.pop().unwrap().0),
             0 => Err(ParseError::EmptyFormula),
             // Two values side by side are rejected while the tokens are processed.
             _ => Err(ParseError::InternalError {
                 reason: format!("{} expressions remain after parsing", output.len()),
-                span: output[1].extent(),
+                span: output.nodes[1].0.extent(),
             }),
         }
     }
@@ -936,24 +1015,24 @@ mod astnode_tests {
         let order = AstNode::Number { value: c(2.0), span };
 
         // diff(f, x): order defaults to 1
-        let mut output = vec![ast.clone(), var.clone()];
+        let mut output: Output<_> = Output::from(vec![ast.clone(), var.clone()]);
         let (_, idx, n) = AstNode::parse_diff_args(&mut output, span, 2).unwrap();
         assert_eq!((idx, n), (0, 1));
-        assert!(output.is_empty());
+        assert_eq!(output.len(), 0);
 
         // diff(f, x, n)
-        let mut output = vec![ast.clone(), var.clone(), order.clone()];
+        let mut output: Output<_> = Output::from(vec![ast.clone(), var.clone(), order.clone()]);
         let (_, idx, n) = AstNode::parse_diff_args(&mut output, span, 3).unwrap();
         assert_eq!((idx, n), (0, 2));
-        assert!(output.is_empty());
+        assert_eq!(output.len(), 0);
 
         // Three values but two arguments (missing comma): the order is not accepted.
-        let mut output = vec![ast.clone(), var.clone(), order.clone()];
+        let mut output: Output<_> = Output::from(vec![ast.clone(), var.clone(), order.clone()]);
         assert!(AstNode::parse_diff_args(&mut output, span, 2).is_err());
 
         // Argument counts other than 2 and 3 are rejected.
         for arg_count in [0, 1, 4] {
-            let mut output = vec![ast.clone(), var.clone(), order.clone(), order.clone()];
+            let mut output: Output<_> = Output::from(vec![ast.clone(), var.clone(), order.clone(), order.clone()]);
             assert!(AstNode::parse_diff_args(&mut output, span, arg_count).is_err(), "arg_count = {arg_count}");
         }
     }
@@ -969,19 +1048,19 @@ mod astnode_tests {
         };
 
         for n in [1, i8::MAX as usize] {
-            let mut output = vec![
+            let mut output: Output<_> = Output::from(vec![
                 ast.clone(),
                 var.clone(),
                 AstNode::Number { value: c(n as f64), span },
-            ];
+            ]);
             assert!(AstNode::parse_diff_args(&mut output, span, 3).is_ok(), "diff({n}) is Err");
         }
         for n in [0, i8::MAX as usize + 1] {
-            let mut output = vec![
+            let mut output: Output<_> = Output::from(vec![
                 ast.clone(),
                 var.clone(),
                 AstNode::Number { value: c(n as f64), span },
-            ];
+            ]);
             assert!(AstNode::parse_diff_args(&mut output, span, 3).is_err(), "diff({n}) is NOT Err");
         }
     }
@@ -1036,9 +1115,9 @@ mod astnode_tests {
         let z = AstNode::Argument { index: 0, span: Span::from(12..13) };
         let order = AstNode::Number { value: c(i8::MAX as f64), span: Span::from(14..17) };
 
-        let mut stack = vec![exp.clone(), z.clone(), order];
+        let mut stack = Output::from(vec![exp.clone(), z.clone(), order]);
         AstNode::apply_diff(&mut stack, Span::from(0..4), 3).unwrap();
-        let result = stack.pop().unwrap();
+        let (result, _) = stack.pop().unwrap();
 
         assert!(result.structurally_eq(&exp));
         // result.span() is the same as the argument's.

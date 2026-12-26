@@ -203,6 +203,18 @@ impl<T: ComplexNum> AstNode<T> {
         })
     }
 
+    /// Returns the number of nodes on the longest path from this node to a leaf
+    /// (1 for a number or an argument).
+    pub(crate) fn depth(&self) -> usize {
+        1 + match self {
+            Self::Number { .. } | Self::Argument { .. } => 0,
+            Self::UnaryOperator { expr, .. } | Self::Derivative { expr, .. } => expr.depth(),
+            Self::BinaryOperator { left, right, .. } => left.depth().max(right.depth()),
+            Self::FunctionCall { args, .. } | Self::UserFunctionCall { args, .. }
+                => args.iter().map(|a| a.depth()).max().unwrap_or(0),
+        }
+    }
+
     /// Returns the value of a numeric literal and the signs in front of it
     /// (`4`, `-4`, `+-4`), or `None` for any other tree.
     ///
