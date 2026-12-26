@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.10.0] - Unreleased
+## [0.10.0] - 2026-12-26
 
 This release separates formulac from the numeric type it evaluates with,
 tightens the public API, and changes several error variants. See
