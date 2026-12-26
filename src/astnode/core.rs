@@ -289,31 +289,55 @@ impl<T: ComplexNum> AstNode<T> {
     /// are never `structurally_eq` but compare `Equal` to each other here).
     /// Used to put the factors of a product into a canonical order.
     pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
+        self.structural_cmp_by(other, &|a, b| Self::cmp_number(a, b))
+    }
+
+    /// Like [`Self::structural_cmp`], but numbers that are equal only as values,
+    /// such as `0` and `-0`, are different: a tree that compares `Equal` can take
+    /// the place of the other without changing any result. NaN literals are
+    /// still equal to each other.
+    ///
+    /// `T` has no way to tell the sign of a zero, so equal numbers are told apart
+    /// by their `Debug` text.
+    pub(crate) fn exact_cmp(&self, other: &Self) -> Ordering {
+        self.structural_cmp_by(other, &Self::exact_number_cmp)
+    }
+
+    /// Orders numbers as [`Self::exact_cmp`] does.
+    pub(crate) fn exact_number_cmp(a: &T, b: &T) -> Ordering {
+        Self::cmp_number(a, b).then_with(|| format!("{a:?}").cmp(&format!("{b:?}")))
+    }
+
+    fn cmp_number(a: &T, b: &T) -> Ordering {
+        Self::cmp_real(&a.re(), &b.re()).then_with(|| Self::cmp_real(&a.im(), &b.im()))
+    }
+
+    fn structural_cmp_by(&self, other: &Self, cmp_number: &impl Fn(&T, &T) -> Ordering) -> Ordering {
         match (self, other) {
             (Self::Number { value: a, .. }, Self::Number { value: b, .. })
-                => Self::cmp_real(&a.re(), &b.re()).then_with(|| Self::cmp_real(&a.im(), &b.im())),
+                => cmp_number(a, b),
             (Self::Argument { index: a, .. }, Self::Argument { index: b, .. })
                 => a.cmp(b),
             (Self::UnaryOperator { kind: ak, expr: ae, .. }, Self::UnaryOperator { kind: bk, expr: be, .. })
-                => (*ak as usize).cmp(&(*bk as usize)).then_with(|| ae.structural_cmp(be)),
+                => (*ak as usize).cmp(&(*bk as usize)).then_with(|| ae.structural_cmp_by(be, cmp_number)),
             (Self::BinaryOperator { kind: ak, left: al, right: ar, .. }, Self::BinaryOperator { kind: bk, left: bl, right: br, .. })
                 => (*ak as usize).cmp(&(*bk as usize))
-                    .then_with(|| al.structural_cmp(bl))
-                    .then_with(|| ar.structural_cmp(br)),
+                    .then_with(|| al.structural_cmp_by(bl, cmp_number))
+                    .then_with(|| ar.structural_cmp_by(br, cmp_number)),
             (Self::FunctionCall { kind: ak, args: aa, .. }, Self::FunctionCall { kind: bk, args: ba, .. })
-                => (*ak as usize).cmp(&(*bk as usize)).then_with(|| Self::args_structural_cmp(aa, ba)),
+                => (*ak as usize).cmp(&(*bk as usize)).then_with(|| Self::args_structural_cmp(aa, ba, cmp_number)),
             (Self::UserFunctionCall { func: af, args: aa, .. }, Self::UserFunctionCall { func: bf, args: ba, .. })
-                => af.fn_cmp(bf).then_with(|| Self::args_structural_cmp(aa, ba)),
+                => af.fn_cmp(bf).then_with(|| Self::args_structural_cmp(aa, ba, cmp_number)),
             (Self::Derivative { expr: ae, var: av, order: ao, .. }, Self::Derivative { expr: be, var: bv, order: bo, .. })
-                => av.cmp(bv).then_with(|| ao.cmp(bo)).then_with(|| ae.structural_cmp(be)),
+                => av.cmp(bv).then_with(|| ao.cmp(bo)).then_with(|| ae.structural_cmp_by(be, cmp_number)),
             _ => self.rank().cmp(&other.rank()),
         }
     }
 
-    fn args_structural_cmp(lhs: &[Rc<Self>], rhs: &[Rc<Self>]) -> Ordering {
+    fn args_structural_cmp(lhs: &[Rc<Self>], rhs: &[Rc<Self>], cmp_number: &impl Fn(&T, &T) -> Ordering) -> Ordering {
         lhs.len().cmp(&rhs.len()).then_with(|| {
             lhs.iter().zip(rhs)
-                .map(|(l, r)| l.structural_cmp(r))
+                .map(|(l, r)| l.structural_cmp_by(r, cmp_number))
                 .find(|o| o.is_ne())
                 .unwrap_or(Ordering::Equal)
         })

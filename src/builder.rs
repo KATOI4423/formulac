@@ -534,9 +534,10 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
 
 /// Reusable working buffer for [`CompiledFormula::eval_with_scratch`].
 ///
-/// Evaluating a formula uses a stack of intermediate values. Passing a `Scratch`
-/// lets repeated evaluations reuse a single allocation instead of allocating a new
-/// stack on every call.
+/// Evaluating a formula uses a stack of intermediate values, and keeps the value
+/// of a subexpression that occurs more than once for its later occurrences.
+/// Passing a `Scratch` lets repeated evaluations reuse these buffers instead of
+/// allocating new ones on every call.
 ///
 /// # Usage
 /// - Use **one `Scratch` per thread.** It is mutable state and is taken as `&mut`,
@@ -552,12 +553,14 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
 #[derive(Debug, Clone)]
 pub struct Scratch<T: ComplexNum> {
     stack: Vec<T>,
+    /// Values of repeated subexpressions, kept for their later occurrences.
+    slots: Vec<T>,
 }
 
 impl<T: ComplexNum> Scratch<T> {
     /// Creates an empty scratch buffer. It does not allocate until it is used.
     pub fn new() -> Self {
-        Self { stack: Vec::new() }
+        Self { stack: Vec::new(), slots: Vec::new() }
     }
 
     /// Creates a scratch buffer with room for `capacity` intermediate values.
@@ -565,7 +568,75 @@ impl<T: ComplexNum> Scratch<T> {
     /// A buffer that is too small is safe: it grows on demand during evaluation.
     /// Prefer [`CompiledFormula::new_scratch`] to get the right size automatically.
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { stack: Vec::with_capacity(capacity) }
+        Self { stack: Vec::with_capacity(capacity), slots: Vec::new() }
+    }
+
+    fn for_program(program: &Program<T>) -> Self {
+        Self {
+            stack: Vec::with_capacity(program.stack_size()),
+            slots: Vec::with_capacity(program.slot_count()),
+        }
+    }
+
+    /// Runs `program`, leaving its results on the stack.
+    fn run<const N: usize>(&mut self, program: &Program<T>, args: &[T; N]) {
+        // Clear first: after a panic in a user function the stack may still hold values.
+        self.stack.clear();
+        self.slots.clear();
+        self.stack.reserve(program.stack_size());
+        self.slots.reserve(program.slot_count());
+
+        let stack = &mut self.stack;
+        for instruction in program.code() {
+            match instruction {
+                Instruction::Constant(value) => stack.push(value.clone()),
+                Instruction::Argument(index) => stack.push(args[*index].clone()),
+                Instruction::UnaryOperator(kind) => {
+                    let expr = stack.pop().unwrap();
+                    stack.push(kind.apply(expr));
+                },
+                Instruction::BinaryOperator(kind) => {
+                    let r = stack.pop().unwrap();
+                    let l = stack.pop().unwrap();
+                    stack.push(kind.apply(l, r));
+                },
+                Instruction::Function(kind) => {
+                    kind.apply_stack(stack);
+                },
+                Instruction::SinCos { cos_first } => {
+                    let x = stack.pop().unwrap();
+                    let (sin, cos) = x.sin_cos();
+                    if *cos_first {
+                        stack.push(cos);
+                        stack.push(sin);
+                    } else {
+                        stack.push(sin);
+                        stack.push(cos);
+                    }
+                },
+                Instruction::Swap => {
+                    let n = stack.len();
+                    stack.swap(n - 1, n - 2);
+                },
+                Instruction::PowiConst(n) => {
+                    let x = stack.pop().unwrap();
+                    stack.push(x.powi(*n));
+                },
+                Instruction::UserFunction(func) => {
+                    func.apply_stack(stack);
+                },
+                // Slots are written in order, so the slot is the next one.
+                Instruction::Store(slot) => {
+                    debug_assert_eq!(*slot, self.slots.len());
+                    self.slots.push(stack.last().unwrap().clone());
+                },
+                Instruction::Stash(slot) => {
+                    debug_assert_eq!(*slot, self.slots.len());
+                    self.slots.push(stack.pop().unwrap());
+                },
+                Instruction::Load(slot) => stack.push(self.slots[*slot].clone()),
+            }
+        }
     }
 }
 
@@ -628,7 +699,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// [`eval_with_scratch`](Self::eval_with_scratch) does not allocate.
     /// Create one per thread.
     pub fn new_scratch(&self) -> Scratch<T> {
-        Scratch::with_capacity(self.program.stack_size())
+        Scratch::for_program(&self.program)
     }
 
     /// Evaluates the formula for the given arguments.
@@ -656,7 +727,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// assert_eq!(f.eval(&[Complex::new(3.0, 0.0)]), Complex::new(10.0, 0.0));
     /// ```
     pub fn eval(&self, args: &[T; N]) -> T {
-        self.eval_with_scratch(args, &mut Scratch::with_capacity(self.program.stack_size()))
+        self.eval_with_scratch(args, &mut Scratch::for_program(&self.program))
     }
 
     /// Evaluates the formula, reusing `scratch` as the working stack.
@@ -696,51 +767,7 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     /// }
     /// ```
     pub fn eval_with_scratch(&self, args: &[T; N], scratch: &mut Scratch<T>) -> T {
-        // Clear first: after a panic in a user function the stack may still hold values.
-        scratch.stack.clear();
-        scratch.stack.reserve(self.program.stack_size());
-
-        for instruction in self.program.code().iter() {
-            match instruction {
-                Instruction::Constant(value) => scratch.stack.push(value.clone()),
-                Instruction::Argument(index) => scratch.stack.push(args[*index].clone()),
-                Instruction::UnaryOperator(kind) => {
-                    let expr = scratch.stack.pop().unwrap();
-                    scratch.stack.push(kind.apply(expr));
-                },
-                Instruction::BinaryOperator(kind) => {
-                    let r = scratch.stack.pop().unwrap();
-                    let l = scratch.stack.pop().unwrap();
-                    scratch.stack.push(kind.apply(l, r));
-                },
-                Instruction::Function(kind) => {
-                    kind.apply_stack(&mut scratch.stack);
-                },
-                Instruction::SinCos { cos_first } => {
-                    let x = scratch.stack.pop().unwrap();
-                    let (sin, cos) = x.sin_cos();
-                    if *cos_first {
-                        scratch.stack.push(cos);
-                        scratch.stack.push(sin);
-                    } else {
-                        scratch.stack.push(sin);
-                        scratch.stack.push(cos);
-                    }
-                },
-                Instruction::Swap => {
-                    let n = scratch.stack.len();
-                    scratch.stack.swap(n - 1, n - 2);
-                },
-                Instruction::PowiConst(n) => {
-                    let x = scratch.stack.pop().unwrap();
-                    scratch.stack.push(x.powi(*n));
-                },
-                Instruction::UserFunction(func) => {
-                    func.apply_stack(&mut scratch.stack);
-                },
-            }
-        }
-
+        scratch.run(&self.program, args);
         scratch.stack.pop().unwrap_or_else(|| unreachable!("empty stack at end"))
     }
 }
@@ -1100,17 +1127,60 @@ mod compile_test {
                   "diff(x^3 + sin(x*y), x)", "(x+y)*(x-y)*(x+1)*(y+2)",
                   "x^3", "x^3 + y^2 * x", "powi(x, y)", "powi(x + y, 3) * powi(x, y)",
                   "x/y", "x * y / (x + 1)", "1/x", "x*(y*(x*(y*(x + 1))))",
+                  "sin(x*y) + exp(x*y) * cos(x*y)", "exp(sin(x)) + exp(cos(x))",
         ] {
             let formula = Builder::<Complex<f64>, 2>::new(f, ["x", "y"]).compile().unwrap();
             let mut scratch = formula.new_scratch();
-            let capacity = scratch.stack.capacity();
+            let (capacity, slots) = (scratch.stack.capacity(), scratch.slots.capacity());
             assert!(capacity >= formula.program.stack_size(), "formula: {f}");
 
             // `new_scratch` promises that the evaluation does not grow the buffer,
             // which also checks that `stack_size` is not smaller than the depth reached.
             formula.eval_with_scratch(&[c(0.5, 0.25), c(-1.5, 2.0)], &mut scratch);
             assert_eq!(scratch.stack.capacity(), capacity, "formula: {f}");
+            assert_eq!(scratch.slots.capacity(), slots, "formula: {f}");
         }
+    }
+
+    #[test]
+    fn sharing_does_not_change_results() {
+        let f = UserFn::new("f", |[x]: [Complex<f64>; 1]| x * x + Complex::ONE);
+        let mut cases: Vec<String> = [
+            "sin(x*y) + exp(x*y) * cos(x*y)", "exp(sin(x)) + exp(cos(x))", "f(x) * exp(f(x)) - f(x)",
+            "sin(x)*cos(x) + sin(x)^2", "sqrt(x - 1) * sqrt(x - 1) + ln(x - 1)",
+            "x^3 + y^2 * x + x^3 * y", "sin(y + x)/cos(y + x) - tan(x + y)",
+        ].iter().map(|s| s.to_string()).collect();
+        for order in 1..=8 {
+            cases.push(format!("diff(z^3/(z^2+1), x, {order})").replace('z', "x"));
+            cases.push(format!("diff(exp(x)*sin(x)*x^3 + y, x, {order})"));
+        }
+        let points = [[c(0.5, 0.25), c(-1.5, 2.0)], [c(-2.0, 0.0), c(0.0, -0.5)], [c(3.0, -1.0), c(1.0, 1.0)]];
+        for formula in &cases {
+            let ast = Builder::<Complex<f64>, 2>::new(formula, ["x", "y"])
+                .with_user_functions([f.clone()])
+                .build_astnode()
+                .unwrap();
+            let shared = CompiledFormula::<_, 2>::from_program(ast.clone().compile());
+            let unshared = CompiledFormula::<_, 2>::from_program(ast.compile_unshared());
+            for p in &points {
+                let (a, b) = (shared.eval(p), unshared.eval(p));
+                let tolerance = 1.0e-12 * b.norm().max(1.0);
+                assert!((a - b).norm() <= tolerance, "{formula} at {p:?}: {a} != {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_subexpressions_are_kept_in_slots() {
+        let program = Builder::<Complex<f64>, 2>::new("sin(x*y) + exp(x*y)", ["x", "y"]).build_tokens().unwrap();
+        let count = |wanted: fn(&Instruction<Complex<f64>>) -> bool| program.code().iter().filter(|i| wanted(i)).count();
+        assert_eq!(count(|i| *i == Instruction::BinaryOperator(BinaryOperatorKind::Mul)), 1);
+        assert_eq!(count(|i| matches!(i, Instruction::Store(..))), 1);
+        assert_eq!(count(|i| matches!(i, Instruction::Load(..))), 1);
+
+        // `sin(x) + cos(x)` computes `x` once without any slot.
+        let program = Builder::<Complex<f64>, 1>::new("sin(x) + cos(x)", ["x"]).build_tokens().unwrap();
+        assert_eq!(program.slot_count(), 0);
     }
 
     #[test]
@@ -1162,7 +1232,9 @@ mod compile_test {
             ("sin(x) - cos(x)", 1),
             ("cos(x) - sin(x)", 1),
             ("sin(x) + cos(x + 1)", 0),
-            ("sin(f(x)) + cos(f(x))", 0),
+            ("sin(f(x)) + cos(f(x))", 1),
+            // Apart, too.
+            ("sin(x) * x + exp(cos(x))", 1),
         ] {
             let program = Builder::<Complex<f64>, 1>::new(formula, ["x"])
                 .with_constants(trig_consts())
@@ -1199,13 +1271,29 @@ mod compile_test {
     }
 
     #[test]
-    fn sin_cos_fusion_does_not_merge_user_function_calls() {
-        let f = Builder::<Complex<f64>, 1>::new("sin(f(x)) + cos(f(x))", ["x"])
-            .with_user_functions([UserFn::new("f", |[x]| x + Complex::ONE)])
-            .compile()
-            .unwrap();
-        let count = count_sin_cos(&f.program);
-        assert_eq!(count, 0);
+    fn user_function_calls_with_the_same_arguments_are_evaluated_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let f = UserFn::new("f", |[x]: [Complex<f64>; 1]| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            x + Complex::ONE
+        });
+        let x = Complex::new(0.5, 0.25);
+        for (formula, calls, expected) in [
+            ("sin(f(x)) + cos(f(x))", 1, (x + 1.0).sin() + (x + 1.0).cos()),
+            ("f(x) * exp(f(x))", 1, (x + 1.0) * (x + 1.0).exp()),
+            ("f(x) + f(x + 1)", 2, (x + 1.0) + (x + 2.0)),
+        ] {
+            let compiled = Builder::<Complex<f64>, 1>::new(formula, ["x"])
+                .with_user_functions([f.clone()])
+                .compile()
+                .unwrap();
+            CALLS.store(0, Ordering::Relaxed);
+            let value = compiled.eval(&[x]);
+            assert_eq!(CALLS.load(Ordering::Relaxed), calls, "formula: {formula}");
+            assert_abs_diff_eq!(value.re, expected.re, epsilon = 1.0e-12);
+            assert_abs_diff_eq!(value.im, expected.im, epsilon = 1.0e-12);
+        }
     }
 
     #[test]

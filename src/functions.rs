@@ -223,7 +223,8 @@ type FuncType<T> = dyn Fn(&mut Drain<'_, T>) -> T + Send + Sync;
 /// value): when every argument of a call is a constant, such as in `f(2)`,
 /// [`Builder::compile`](crate::Builder::compile) calls the function once and
 /// replaces the call by its value. A panic in such a call comes out of
-/// `compile`.
+/// `compile`. Calls with the same arguments, such as both calls in
+/// `f(x) * exp(f(x))`, are evaluated once.
 ///
 /// Derivatives are not registered in the builder, so their names are used
 /// only for display, and they do not have to be unique.
@@ -361,10 +362,14 @@ impl<T: ComplexNum> UserFn<T> {
     /// The closure is ordered by address, which is stable for the life of the closure
     /// but not across runs.
     pub(crate) fn fn_cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let addr = |f: &Self| Arc::as_ptr(&f.inner.func).cast::<()>().addr();
         self.inner.name.cmp(&other.inner.name)
             .then_with(|| self.inner.arity.cmp(&other.inner.arity))
-            .then_with(|| addr(self).cmp(&addr(other)))
+            .then_with(|| self.fn_addr().cmp(&other.fn_addr()))
+    }
+
+    /// The address of the closure, which identifies the function as [`Self::same_fn`] does.
+    pub(crate) fn fn_addr(&self) -> usize {
+        Arc::as_ptr(&self.inner.func).cast::<()>().addr()
     }
 
     pub(crate) fn apply_stack(&self, stack: &mut Vec<T>) {

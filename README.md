@@ -389,6 +389,11 @@ Notes:
   - For small types (e.g., `Complex<f64>`), this is negligible.
   - For large types, this trades performance for flexibility.
 
+- A subexpression that occurs more than once is evaluated once
+  - Its value is kept (by `Clone`) for the later occurrences, as in `sin(x*y) + exp(x*y)`.
+  - `sin(u)` and `cos(u)` with the same `u` are computed together with `ComplexNum::sin_cos`, also when they are apart.
+  - User-defined functions are assumed to be pure, so calls with the same arguments are evaluated once too.
+
 - Thread safety follows `T`:
   - The compiled program owns its data (constants, user functions) behind an `Arc`.
   - `CompiledFormula<T, N>` is `Send + Sync` when `T` is, and can then be shared across threads.

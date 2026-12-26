@@ -5,8 +5,16 @@
 //!
 //! ## Entry point
 //! [`AstNode::compile`] performs a depth-first traversal of the AST
-//! and emits instructions in evaluation order.
+//! and emits instructions in evaluation order. [`AstNode::compile_all`] does
+//! the same for several trees in one program. A subexpression that occurs more
+//! than once, in one tree or across trees, is evaluated once (see [`Emitter`]).
 //! The resulting instruction sequence is consumed by the executor in [`builder`].
+
+use std::collections::{
+    BTreeMap,
+    HashMap,
+};
+use std::rc::Rc;
 
 use crate::astnode::AstNode;
 use crate::core::{
@@ -42,9 +50,12 @@ use crate::operators::{
 /// | [`Swap`](Self::Swap)                     | 2         | 2      | `0`              |
 /// | [`PowiConst`](Self::PowiConst)           | 1         | 1      | `0`              |
 /// | [`UserFunction`](Self::UserFunction)     | `arity`   | 1      | `1 - arity`      |
+/// | [`Store`](Self::Store)                   | 0         | 0      | `0`              |
+/// | [`Stash`](Self::Stash)                   | 1         | 0      | `-1`             |
+/// | [`Load`](Self::Load)                     | 0         | 1      | `+1`             |
 ///
-/// A valid program leaves exactly one value on the stack, and its maximum
-/// depth equals [`Program::stack_size`].
+/// A valid program leaves one value on the stack for each of its results,
+/// and its maximum depth equals [`Program::stack_size`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Instruction<T: ComplexNum> {
     /// Pushes a clone of a numeric literal.
@@ -90,6 +101,20 @@ pub(crate) enum Instruction<T: ComplexNum> {
     ///
     /// The argument order is the same as for [`Function`](Self::Function).
     UserFunction(UserFn<T>),
+
+    /// Keeps a clone of the value on top of the stack in a slot, for a
+    /// subexpression that occurs again later.
+    ///
+    /// Slots are numbered in the order they are written, and each is written
+    /// once, so the slot is always the next one.
+    Store(usize),
+
+    /// Pops a value into a slot: the second result of a
+    /// [`SinCos`](Self::SinCos) that is used elsewhere.
+    Stash(usize),
+
+    /// Pushes a clone of the value in a slot.
+    Load(usize),
 }
 
 impl<T: ComplexNum> Instruction<T> {
@@ -105,6 +130,9 @@ impl<T: ComplexNum> Instruction<T> {
             Self::Swap => current_stack_size,
             Self::UserFunction(kind) => current_stack_size + 1 - kind.arity(),
             Self::PowiConst(..) => current_stack_size,
+            Self::Store(..) => current_stack_size,
+            Self::Stash(..) => current_stack_size - 1,
+            Self::Load(..) => current_stack_size + 1,
         }
     }
 }
@@ -114,28 +142,39 @@ impl<T: ComplexNum> Instruction<T> {
 pub(crate) struct Program<T: ComplexNum> {
     code: Vec<Instruction<T>>,
     stack_size: usize,
+    slot_count: usize,
 }
 
 impl<T: ComplexNum> Program<T> {
-    pub(crate) fn new(code: Vec<Instruction<T>>) -> Self {
-        let stack_size = Self::calc_stack_size(&code);
+    /// Creates a program that leaves `results` values on the stack.
+    pub(crate) fn new(code: Vec<Instruction<T>>, results: usize) -> Self {
+        let stack_size = Self::calc_stack_size(&code, results);
+        let slot_count = code.iter()
+            .filter(|i| matches!(i, Instruction::Store(..) | Instruction::Stash(..)))
+            .count();
 
         Self {
             code,
             stack_size,
+            slot_count,
         }
     }
 
     /// Calculates the minimum stack capacity required to evaluate this code.
-    fn calc_stack_size(code: &[Instruction<T>]) -> usize {
+    fn calc_stack_size(code: &[Instruction<T>], results: usize) -> usize {
         let (mut cur, mut max) = (0, 0);
         for instruction in code {
             cur = instruction.stack_size_after(cur);
             max = max.max(cur);
         }
 
-        debug_assert_eq!(cur, 1, "Final stack depth must be 1");
+        debug_assert_eq!(cur, results, "the final stack depth must be the number of results");
         max
+    }
+
+    /// The number of slots written by [`Instruction::Store`] and [`Instruction::Stash`].
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slot_count
     }
 
     pub(crate) fn code(&self) -> &[Instruction<T>] {
@@ -158,13 +197,293 @@ struct TrigTerm<'a, T: ComplexNum> {
     coeff: Option<&'a AstNode<T>>,
 }
 
+/// A fast hasher for the maps of [`Emitter`], whose keys are addresses and
+/// small ids (the multiply-rotate scheme of the Firefox hasher).
+///
+/// The default SipHash took most of the time of a small compile. It resists
+/// keys chosen to collide, which these are not: they come from the tree
+/// being compiled, not from its text.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u64(u64::from(b)));
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(SEED);
+    }
+
+    fn write_u8(&mut self, word: u8) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+}
+
+type IdMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
+
+/// A number literal ordered exactly ([`AstNode::exact_number_cmp`]), so that
+/// `0` and `-0` get different ids.
+struct ExactNumber<'a, T: ComplexNum>(&'a T);
+
+impl<T: ComplexNum> Ord for ExactNumber<'_, T> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        AstNode::exact_number_cmp(self.0, other.0)
+    }
+}
+
+impl<T: ComplexNum> PartialOrd for ExactNumber<'_, T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T: ComplexNum> PartialEq for ExactNumber<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl<T: ComplexNum> Eq for ExactNumber<'_, T> {}
+
+/// A node in terms of the ids of its children: two subtrees get the same key
+/// exactly when they compare equal with [`AstNode::exact_cmp`].
+#[derive(PartialEq, Eq, Hash)]
+enum NodeKey {
+    Number(usize),
+    Argument(usize),
+    /// The variant of the node, its operator or function, and the ids of its
+    /// children: the first two (`usize::MAX` if there are fewer), then the
+    /// rest, so that a key for a built-in function allocates nothing.
+    Inner { variant: u8, kind: usize, first: usize, second: usize, rest: Vec<usize> },
+}
+
+impl NodeKey {
+    fn inner(variant: u8, kind: usize, mut children: impl Iterator<Item = usize>) -> Self {
+        let first = children.next().unwrap_or(usize::MAX);
+        let second = children.next().unwrap_or(usize::MAX);
+        Self::Inner { variant, kind, first, second, rest: children.collect() }
+    }
+}
+
+/// Emits the instructions of one or more trees, evaluating each repeated
+/// subexpression once.
+///
+/// A subexpression that occurs more than once is kept in a slot with
+/// [`Instruction::Store`] after its first evaluation, and its later occurrences
+/// [`Load`](Instruction::Load) it. When a `sin(u)` and a `cos(u)` both occur,
+/// the first one evaluated computes both with [`Instruction::SinCos`] and
+/// [`Stash`](Instruction::Stash)es the other. This also works across the trees
+/// of one program, such as a function and its derivative.
+///
+/// Before any code is emitted, every subtree gets an id, the same for subtrees
+/// of the same value, and the occurrences of each id are counted. The code
+/// generator does not emit every node it counts (for example `sin(u) + cos(u)`
+/// computes `u` once, without slots), so [`Self::finish`] removes the slots
+/// that are never loaded: the counts only have to be close.
+struct Emitter<'a, T: ComplexNum> {
+    out: Vec<Instruction<T>>,
+    /// The id of every subtree, by address. A subtree shared by `Rc` is counted
+    /// once more each time it occurs, without visiting it again.
+    ids: IdMap<*const AstNode<T>, usize>,
+    keys: IdMap<NodeKey, usize>,
+    numbers: BTreeMap<ExactNumber<'a, T>, usize>,
+    /// The number of occurrences of each id.
+    counts: Vec<usize>,
+    /// The ids of the `sin(u)` and `cos(u)` nodes, by function and the id of `u`.
+    trig: IdMap<(FunctionKind, usize), usize>,
+    /// The slot of each id whose value is kept.
+    slots: IdMap<usize, usize>,
+    next_slot: usize,
+}
+
+impl<'a, T: ComplexNum> Emitter<'a, T> {
+    fn new(roots: &'a [AstNode<T>], share: bool) -> Self {
+        let mut emitter = Self {
+            out: Vec::new(),
+            ids: IdMap::default(),
+            keys: IdMap::default(),
+            numbers: BTreeMap::new(),
+            counts: Vec::new(),
+            trig: IdMap::default(),
+            slots: IdMap::default(),
+            next_slot: 0,
+        };
+        if share {
+            roots.iter().for_each(|root| { emitter.count(root); });
+        }
+        emitter
+    }
+
+    /// Counts an occurrence of `node` and of every subtree in it, and returns its id.
+    fn count(&mut self, node: &'a AstNode<T>) -> usize {
+        let id = match self.ids.get(&std::ptr::from_ref(node)) {
+            Some(&id) => id,
+            None => {
+                let id = self.id_of(node);
+                self.ids.insert(std::ptr::from_ref(node), id);
+                if let AstNode::FunctionCall { kind: kind @ (FunctionKind::Sin | FunctionKind::Cos), args, .. } = node {
+                    let arg = self.ids[&Rc::as_ptr(&args[0])];
+                    self.trig.entry((*kind, arg)).or_insert(id);
+                }
+                id
+            }
+        };
+        self.counts[id] += 1;
+        id
+    }
+
+    /// Returns the id of a node not seen at this address before, counting its children.
+    fn id_of(&mut self, node: &'a AstNode<T>) -> usize {
+        let key = match node {
+            AstNode::Number { value, .. } => {
+                let next = self.numbers.len();
+                NodeKey::Number(*self.numbers.entry(ExactNumber(value)).or_insert(next))
+            }
+            AstNode::Argument { index, .. } => NodeKey::Argument(*index),
+            AstNode::UnaryOperator { kind, expr, .. } => {
+                let expr = self.count(expr);
+                NodeKey::inner(0, *kind as usize, [expr].into_iter())
+            }
+            AstNode::BinaryOperator { kind, left, right, .. } => {
+                let (left, right) = (self.count(left), self.count(right));
+                NodeKey::inner(1, *kind as usize, [left, right].into_iter())
+            }
+            AstNode::FunctionCall { kind, args, .. } => {
+                let kind = *kind as usize;
+                NodeKey::inner(2, kind, args.iter().map(|a| self.count(a)))
+            }
+            // The closure identifies the function (see `UserFn::same_fn`).
+            AstNode::UserFunctionCall { func, args, .. } => {
+                let kind = func.fn_addr();
+                NodeKey::inner(3, kind, args.iter().map(|a| self.count(a)))
+            }
+            AstNode::Derivative { expr, var, order, .. } => {
+                let expr = self.count(expr);
+                NodeKey::inner(4, *var, [expr, *order].into_iter())
+            }
+        };
+        let next = self.keys.len();
+        let id = *self.keys.entry(key).or_insert(next);
+        if id == self.counts.len() {
+            self.counts.push(0);
+        }
+        id
+    }
+
+    fn push(&mut self, instruction: Instruction<T>) {
+        self.out.push(instruction);
+    }
+
+    /// Returns the id of a node worth keeping in a slot, if it was counted.
+    fn id(&self, node: &AstNode<T>) -> Option<usize> {
+        if !node.can_be_shared() {
+            return None;
+        }
+        self.ids.get(&std::ptr::from_ref(node)).copied()
+    }
+
+    fn new_slot(&mut self, id: usize) -> usize {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.slots.insert(id, slot);
+        slot
+    }
+
+    /// Returns the id of the `cos(u)` for `kind == Sin` (or of the `sin(u)` for
+    /// `kind == Cos`) when it occurs somewhere and its value is not kept yet.
+    fn unkept_partner(&self, kind: FunctionKind, arg: &AstNode<T>) -> Option<usize> {
+        let partner = match kind {
+            FunctionKind::Sin => FunctionKind::Cos,
+            FunctionKind::Cos => FunctionKind::Sin,
+            _ => return None,
+        };
+        let arg = *self.ids.get(&std::ptr::from_ref(arg))?;
+        let id = *self.trig.get(&(partner, arg))?;
+        (!self.slots.contains_key(&id)).then_some(id)
+    }
+
+    /// Removes the slots that are never loaded and numbers the others in the
+    /// order they are written.
+    fn finish(self) -> Vec<Instruction<T>> {
+        let mut loads = vec![0usize; self.next_slot];
+        for instruction in &self.out {
+            if let Instruction::Load(slot) = instruction {
+                loads[*slot] += 1;
+            }
+        }
+
+        let mut renumbered = vec![usize::MAX; self.next_slot];
+        let mut next = 0;
+        let mut code = Vec::with_capacity(self.out.len());
+        for instruction in self.out {
+            match instruction {
+                Instruction::Store(slot) if loads[slot] == 0 => (),
+                // The other result of the `SinCos` right before is not used: compute only one.
+                Instruction::Stash(slot) if loads[slot] == 0 => {
+                    let Some(Instruction::SinCos { cos_first }) = code.pop() else {
+                        unreachable!("a Stash follows its SinCos");
+                    };
+                    code.push(Instruction::Function(if cos_first { FunctionKind::Cos } else { FunctionKind::Sin }));
+                }
+                Instruction::Store(slot) => {
+                    renumbered[slot] = next;
+                    next += 1;
+                    code.push(Instruction::Store(renumbered[slot]));
+                }
+                Instruction::Stash(slot) => {
+                    renumbered[slot] = next;
+                    next += 1;
+                    code.push(Instruction::Stash(renumbered[slot]));
+                }
+                Instruction::Load(slot) => code.push(Instruction::Load(renumbered[slot])),
+                other => code.push(other),
+            }
+        }
+        code
+    }
+}
+
 impl<T: ComplexNum> AstNode<T> {
     /// Compiles the AST into a flat sequence of postfix `Instruction`s.
     pub(crate) fn compile(self) -> Program<T> {
-        let ast = self.horner();
-        let mut code = Vec::new();
-        ast.compile_into(&mut code);
-        Program::new(code)
+        Self::compile_all(vec![self])
+    }
+
+    /// Compiles several trees into one program that leaves their values on the
+    /// stack in order, evaluating a subexpression they share only once.
+    pub(crate) fn compile_all(roots: Vec<Self>) -> Program<T> {
+        Self::compile_all_with(roots, true)
+    }
+
+    /// Compiles without keeping repeated subexpressions in slots, to check
+    /// that sharing does not change any result.
+    #[cfg(test)]
+    pub(crate) fn compile_unshared(self) -> Program<T> {
+        Self::compile_all_with(vec![self], false)
+    }
+
+    fn compile_all_with(roots: Vec<Self>, share: bool) -> Program<T> {
+        let results = roots.len();
+        let roots: Vec<Self> = roots.into_iter().map(Self::horner).collect();
+        let mut out = Emitter::new(&roots, share);
+        roots.iter().for_each(|root| root.compile_into(&mut out));
+        Program::new(out.finish(), results)
+    }
+
+    /// Returns whether the value of this node is worth keeping in a slot:
+    /// numbers and arguments are pushed by one instruction anyway.
+    fn can_be_shared(&self) -> bool {
+        !matches!(self, Self::Number { .. } | Self::Argument { .. }) && self.signed_literal().is_none()
     }
 
     fn get_const_powi_exponent(&self) -> Option<i32> {
@@ -192,7 +511,7 @@ impl<T: ComplexNum> AstNode<T> {
     }
 
     /// Compiles a product chain whose leading factor is -1, without that factor.
-    fn compile_without_leading_neg_one(&self, out: &mut Vec<Instruction<T>>) {
+    fn compile_without_leading_neg_one<'a>(&'a self, out: &mut Emitter<'a, T>) {
         let Self::BinaryOperator { left, right, .. } = self else { unreachable!() };
         if left.is_neg_one() {
             right.compile_into(out);
@@ -200,20 +519,6 @@ impl<T: ComplexNum> AstNode<T> {
             left.compile_without_leading_neg_one(out);
             right.compile_into(out);
             out.push(Instruction::BinaryOperator(BinaryOperatorKind::Mul));
-        }
-    }
-
-    /// Returns whether evaluating this expression is free of user-defined
-    /// function calls, which may have observable side effects.
-    fn is_safe_to_evaluate_once(&self) -> bool {
-        match self {
-            Self::Number { .. } | Self::Argument { .. } => true,
-            Self::UnaryOperator { expr, .. } => expr.is_safe_to_evaluate_once(),
-            Self::BinaryOperator { left, right, .. } =>
-                left.is_safe_to_evaluate_once() && right.is_safe_to_evaluate_once(),
-            Self::FunctionCall { args, .. } =>
-                args.iter().all(|arg| arg.is_safe_to_evaluate_once()),
-            Self::UserFunctionCall { .. } | Self::Derivative { .. } => false,
         }
     }
 
@@ -241,19 +546,20 @@ impl<T: ComplexNum> AstNode<T> {
     }
 
     /// Returns the two operands of a binary expression when they are a `sin` term and a
-    /// `cos` term sharing a structurally identical argument that is safe to evaluate once.
+    /// `cos` term sharing a structurally identical argument.
+    ///
+    /// User-defined functions are pure (see [`UserFn`]), so an argument that calls
+    /// one is evaluated once as well.
     fn sin_cos_pair(&self) -> Option<(TrigTerm<'_, T>, TrigTerm<'_, T>)> {
         let Self::BinaryOperator { left, right, .. } = self else {
             return None;
         };
         let (l, r) = (left.trig_term()?, right.trig_term()?);
-        let fusable = l.kind != r.kind
-            && l.arg.structurally_eq(r.arg)
-            && l.arg.is_safe_to_evaluate_once();
+        let fusable = l.kind != r.kind && l.arg.exact_cmp(r.arg).is_eq();
         fusable.then_some((l, r))
     }
 
-    fn compile_sin_cos_pair(kind: &BinaryOperatorKind, left: TrigTerm<T>, right: TrigTerm<T>, out: &mut Vec<Instruction<T>>) {
+    fn compile_sin_cos_pair<'a>(kind: &BinaryOperatorKind, left: TrigTerm<'a, T>, right: TrigTerm<'a, T>, out: &mut Emitter<'a, T>) {
         left.arg.compile_into(out);
 
         // Without a left coefficient the natural order [l, r] works as is.
@@ -288,7 +594,25 @@ impl<T: ComplexNum> AstNode<T> {
         out.push(Instruction::BinaryOperator(op));
     }
 
-    fn compile_into(&self, out: &mut Vec<Instruction<T>>) {
+    /// Emits the code of this node, or loads its value if it is kept in a slot.
+    fn compile_into<'a>(&'a self, out: &mut Emitter<'a, T>) {
+        let id = out.id(self);
+        if let Some(id) = id
+            && let Some(&slot) = out.slots.get(&id)
+        {
+            out.push(Instruction::Load(slot));
+            return;
+        }
+        self.compile_node(out);
+        if let Some(id) = id
+            && out.counts[id] > 1
+        {
+            let slot = out.new_slot(id);
+            out.push(Instruction::Store(slot));
+        }
+    }
+
+    fn compile_node<'a>(&'a self, out: &mut Emitter<'a, T>) {
         match self {
             Self::Number { value, .. } => out.push(Instruction::Constant(value.clone())),
             Self::Argument { index, .. } => out.push(Instruction::Argument(*index)),
@@ -374,6 +698,17 @@ impl<T: ComplexNum> AstNode<T> {
                     out.push(Instruction::PowiConst(n)); // Convert only once during compilation.
                 }
             },
+            // sin(u) where cos(u) occurs elsewhere, or the other way round:
+            // compute both, and keep the other for later.
+            Self::FunctionCall { kind: kind @ (FunctionKind::Sin | FunctionKind::Cos), args, .. }
+                if let Some(partner) = out.unkept_partner(*kind, &args[0]) =>
+            {
+                args[0].compile_into(out);
+                // The value of this node first, the partner on top.
+                out.push(Instruction::SinCos { cos_first: *kind == FunctionKind::Cos });
+                let slot = out.new_slot(partner);
+                out.push(Instruction::Stash(slot));
+            }
             Self::FunctionCall { kind, args, .. } => {
                 args.iter().for_each(|arg| arg.compile_into(out));
                 out.push(Instruction::Function(*kind));
@@ -404,7 +739,7 @@ mod stack_size_tests {
     }
 
     fn assert_stack_size(code: &[Instruction<Complex<f64>>], expected: usize) {
-        let prog = Program::new(Vec::from(code));
+        let prog = Program::new(Vec::from(code), 1);
         assert_eq!(prog.stack_size(), expected);
     }
 
@@ -963,5 +1298,88 @@ mod astnode_tests {
         let program = ast.simplify().compile();
         assert!(!program.code().iter().any(|i| matches!(i, Instruction::BinaryOperator(BinaryOperatorKind::Div))));
         assert!(program.code().iter().any(|i| matches!(i, Instruction::PowiConst(-2))));
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+    use crate::lexer::Span;
+    use num_complex::Complex;
+
+    type C = Complex<f64>;
+
+    fn x() -> AstNode<C> {
+        AstNode::Argument { index: 0, span: Span::new() }
+    }
+
+    fn num(re: f64, im: f64) -> AstNode<C> {
+        AstNode::Number { value: Complex::new(re, im), span: Span::new() }
+    }
+
+    fn count(program: &Program<C>, wanted: fn(&Instruction<C>) -> bool) -> usize {
+        program.code().iter().filter(|i| wanted(i)).count()
+    }
+
+    #[test]
+    fn finish_removes_slots_that_are_never_loaded() {
+        let mut emitter = Emitter::<C>::new(&[], false);
+        emitter.out = vec![
+            Instruction::Argument(0),
+            Instruction::Store(0),            // never loaded: removed
+            Instruction::SinCos { cos_first: true },
+            Instruction::Stash(1),            // never loaded: only cos is computed
+            Instruction::Argument(0),
+            Instruction::SinCos { cos_first: false },
+            Instruction::Stash(2),            // loaded: renumbered to 0
+            Instruction::Load(2),
+            Instruction::BinaryOperator(BinaryOperatorKind::Mul),
+            Instruction::BinaryOperator(BinaryOperatorKind::Add),
+        ];
+        emitter.next_slot = 3;
+        assert_eq!(emitter.finish(), vec![
+            Instruction::Argument(0),
+            Instruction::Function(FunctionKind::Cos),
+            Instruction::Argument(0),
+            Instruction::SinCos { cos_first: false },
+            Instruction::Stash(0),
+            Instruction::Load(0),
+            Instruction::BinaryOperator(BinaryOperatorKind::Mul),
+            Instruction::BinaryOperator(BinaryOperatorKind::Add),
+        ]);
+    }
+
+    #[test]
+    fn subtrees_shared_across_trees_are_evaluated_once() {
+        // f = exp(x*x), g = sin(x*x) * cos(x*x)
+        let u = || x().mul(x());
+        let program = AstNode::compile_all(vec![u().exp(), u().sin().mul(u().cos())]);
+        assert_eq!(count(&program, |i| *i == Instruction::BinaryOperator(BinaryOperatorKind::Mul)), 2);
+        assert_eq!(count(&program, |i| matches!(i, Instruction::SinCos { .. })), 1);
+        assert_eq!(program.slot_count(), 1); // x*x; the binary sin*cos needs no slot
+        assert_eq!(program.stack_size(), 3);
+    }
+
+    #[test]
+    fn sin_and_cos_in_different_trees_share_one_sin_cos() {
+        let program = AstNode::compile_all(vec![x().sin().sub(x()), x().cos().sub(num(1.0, 0.0))]);
+        assert_eq!(count(&program, |i| matches!(i, Instruction::SinCos { .. })), 1);
+        assert_eq!(count(&program, |i| matches!(i, Instruction::Function(..))), 0);
+        assert_eq!(count(&program, |i| matches!(i, Instruction::Stash(..))), 1);
+        assert_eq!(count(&program, |i| matches!(i, Instruction::Load(..))), 1);
+    }
+
+    #[test]
+    fn numbers_equal_only_as_values_are_not_shared() {
+        // sqrt(x * (-1+0i)) and sqrt(x * (-1-0i)) differ on the branch cut.
+        let f = |im| x().mul(num(-1.0, im)).sqrt();
+        let program = AstNode::compile_all(vec![f(0.0), f(-0.0)]);
+        assert_eq!(program.slot_count(), 0);
+        let program = AstNode::compile_all(vec![f(0.0), f(0.0)]);
+        assert_eq!(program.slot_count(), 1);
+
+        assert!(num(0.0, 0.0).structural_cmp(&num(-0.0, 0.0)).is_eq());
+        assert!(num(0.0, 0.0).exact_cmp(&num(-0.0, 0.0)).is_ne());
+        assert!(num(f64::NAN, 0.0).exact_cmp(&num(f64::NAN, 0.0)).is_eq());
     }
 }
