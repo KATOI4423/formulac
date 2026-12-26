@@ -369,6 +369,8 @@ Notes:
 
   `Builder::compile_with_derivative_fused(var)` gives a formula with its derivative (`[f, df]`, for Newton's method), and `Expr::compile_all([&a, &b, ...])` any trees.
 
+  Both can print their instructions with `disassemble()`, to see what an evaluation does (the format is not stable).
+
 - **`Scratch<T>`**
 
   A reusable working buffer for `eval_with_scratch`. Use one per thread; never share it.

@@ -440,7 +440,7 @@ impl<'a, T: ComplexNum, const N: usize> ExprRef<'a, T, N> {
     /// Real numbers are written without an imaginary component, pure imaginary
     /// numbers are written with an `i` suffix, and other complex numbers are
     /// written as a sum or difference of their real and imaginary components.
-    fn fmt_number<F>(value: &T, f: &mut fmt::Formatter<'_>, number_fmt: &F) -> fmt::Result
+    pub(crate) fn fmt_number<F>(value: &T, f: &mut fmt::Formatter<'_>, number_fmt: &F) -> fmt::Result
     where
         F: Fn(&T::Real, &mut fmt::Formatter<'_>) -> fmt::Result,
     {

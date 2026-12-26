@@ -746,6 +746,30 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
         Scratch::for_program(&self.program)
     }
 
+    /// Returns the largest number of values on the stack during an evaluation.
+    pub fn stack_size(&self) -> usize {
+        self.program.stack_size()
+    }
+
+    /// Returns the instructions of the compiled program, to print.
+    ///
+    /// This shows what an evaluation does; see [`Disassembly`] for the format,
+    /// which is not part of the stable API.
+    ///
+    /// # Example
+    /// ```rust
+    /// use formulac::Builder;
+    /// use num_complex::Complex;
+    ///
+    /// // x*y occurs twice: it is computed once and kept in a slot.
+    /// let f = Builder::<Complex<f64>, 2>::new("sin(x*y) + exp(x*y)", ["x", "y"]).compile().unwrap();
+    /// println!("{}", f.disassemble());
+    /// assert!(f.disassemble().to_string().contains("load #0"));
+    /// ```
+    pub fn disassemble(&self) -> Disassembly<'_, T> {
+        Disassembly { program: &self.program }
+    }
+
     /// Evaluates the formula for the given arguments.
     ///
     /// A working stack is allocated on every call. When the same formula is evaluated
@@ -861,6 +885,97 @@ impl<T: ComplexNum, const N: usize, const M: usize> CompiledFormulas<T, N, M> {
             *result = scratch.stack.pop();
         }
         results.map(|result| result.unwrap_or_else(|| unreachable!("too few results")))
+    }
+
+    /// Returns the largest number of values on the stack during an evaluation.
+    pub fn stack_size(&self) -> usize {
+        self.program.stack_size()
+    }
+
+    /// Returns the instructions of the program, to print; the values of the
+    /// formulas are left on the stack in order. See
+    /// [`CompiledFormula::disassemble`].
+    pub fn disassemble(&self) -> Disassembly<'_, T> {
+        Disassembly { program: &self.program }
+    }
+}
+
+/// The instructions of a compiled formula, printed one per line by its
+/// [`Display`](std::fmt::Display) implementation.
+///
+/// Returned by [`CompiledFormula::disassemble`] and [`CompiledFormulas::disassemble`].
+/// It shows what an evaluation does, for example whether two `sin` and `cos`
+/// calls became one `sin_cos`. The instructions and their text are not part of
+/// the stable API: they change between versions as the compiler does.
+///
+/// Each line is the position and one instruction of a stack machine:
+///
+/// | Text             | What it does                                                        |
+/// |------------------|---------------------------------------------------------------------|
+/// | `const 2`        | pushes a number                                                     |
+/// | `arg 0`          | pushes the argument at this position                                |
+/// | `unary -`        | pops a value and pushes the result of the operator                  |
+/// | `binary +`       | pops the right, then the left operand, and pushes the result         |
+/// | `call sin`       | pops the arguments of a function, the last on top, and pushes its value |
+/// | `powi 3`         | pops a value and pushes it to the power of a constant integer       |
+/// | `sin_cos`        | pops a value and pushes its sine, then its cosine (`cos_sin`: the other way) |
+/// | `swap`           | swaps the two values on top                                         |
+/// | `store #0`       | keeps a copy of the value on top in a slot, for later               |
+/// | `stash #0`       | pops a value into a slot                                            |
+/// | `load #0`        | pushes the value of a slot                                          |
+///
+/// The values left on the stack at the end are the results.
+///
+/// # Example
+/// ```rust
+/// use formulac::Builder;
+/// use num_complex::Complex;
+///
+/// let f = Builder::<Complex<f64>, 1>::new("2 * sin(z) + cos(z)", ["z"]).compile().unwrap();
+/// // [cos z, sin z] -> [cos z, 2 sin z] -> [2 sin z, cos z] -> [2 sin z + cos z]
+/// assert_eq!(f.disassemble().to_string(), "\
+/// 0: arg 0
+/// 1: cos_sin
+/// 2: const 2
+/// 3: binary *
+/// 4: swap
+/// 5: binary +
+/// ");
+/// ```
+pub struct Disassembly<'a, T: ComplexNum> {
+    program: &'a Program<T>,
+}
+
+impl<T: ComplexNum> std::fmt::Display for Disassembly<'_, T>
+where
+    T::Real: std::fmt::Display,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = self.program.code();
+        let width = code.len().saturating_sub(1).to_string().len();
+        for (position, instruction) in code.iter().enumerate() {
+            write!(f, "{position:>width$}: ")?;
+            match instruction {
+                Instruction::Constant(value) => {
+                    write!(f, "const ")?;
+                    crate::expr::ExprRef::<T, 0>::fmt_number(value, f, &|v, f| write!(f, "{v}"))?;
+                }
+                Instruction::Argument(index) => write!(f, "arg {index}")?,
+                Instruction::UnaryOperator(kind) => write!(f, "unary {kind}")?,
+                Instruction::BinaryOperator(kind) => write!(f, "binary {kind}")?,
+                Instruction::Function(kind) => write!(f, "call {kind}")?,
+                Instruction::SinCos { cos_first: false } => write!(f, "sin_cos")?,
+                Instruction::SinCos { cos_first: true } => write!(f, "cos_sin")?,
+                Instruction::Swap => write!(f, "swap")?,
+                Instruction::PowiConst(n) => write!(f, "powi {n}")?,
+                Instruction::UserFunction(func) => write!(f, "call {}", func.name())?,
+                Instruction::Store(slot) => write!(f, "store #{slot}")?,
+                Instruction::Stash(slot) => write!(f, "stash #{slot}")?,
+                Instruction::Load(slot) => write!(f, "load #{slot}")?,
+            }
+            writeln!(f)?;
+        }
+        Ok(())
     }
 }
 
@@ -1307,6 +1422,34 @@ mod compile_test {
             let separate = builder.compile_with_derivative("z").map(|_| ()).unwrap_err();
             assert_eq!(builder.compile_with_derivative_fused("z").map(|_| ()).unwrap_err(), separate, "{formula}");
         }
+    }
+
+    #[test]
+    fn disassembly_shows_every_instruction() {
+        let g = UserFn::new("g", |[x, y]: [Complex<f64>; 2]| x * y);
+        let f = Builder::<Complex<f64>, 1>::new("g(z, (1+2i)*z) + z^3 - sin(z)", ["z"])
+            .with_user_functions([g])
+            .compile()
+            .unwrap();
+        let text = f.disassemble().to_string();
+        for line in ["arg 0", "const 1+2i", "call g", "powi 3", "call sin", "binary *"] {
+            assert!(text.lines().any(|l| l.ends_with(line)), "{line} not in\n{text}");
+        }
+        // Positions are aligned when there are 10 or more instructions.
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() >= 10, "{text}");
+        assert!(lines[0].starts_with(" 0: ") && lines[10].starts_with("10: "), "{text}");
+        assert_eq!(f.stack_size(), f.program.stack_size());
+
+        let fused = Builder::<Complex<f64>, 1>::new("sin(z) - z", ["z"]).compile_with_derivative_fused("z").unwrap();
+        let text = fused.disassemble().to_string();
+        for line in ["sin_cos", "stash #0", "load #0"] {
+            assert!(text.lines().any(|l| l.ends_with(line)), "{line} not in\n{text}");
+        }
+        assert!(fused.stack_size() >= 2);
+
+        let shared = Builder::<Complex<f64>, 2>::new("sin(x*y) + exp(x*y)", ["x", "y"]).compile().unwrap();
+        assert!(shared.disassemble().to_string().contains("store #0\n"));
     }
 
     #[test]
