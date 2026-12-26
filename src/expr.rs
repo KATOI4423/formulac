@@ -36,7 +36,10 @@ use std::rc::Rc;
 use num_traits::Zero;
 
 use crate::astnode::AstNode;
-use crate::builder::CompiledFormula;
+use crate::builder::{
+    CompiledFormula,
+    CompiledFormulas,
+};
 use crate::core::{
     ComplexNum,
 };
@@ -174,6 +177,34 @@ impl<T: ComplexNum, const N: usize> Expr<T, N> {
     /// ```
     pub fn compile(&self) -> CompiledFormula<T, N> {
         CompiledFormula::from_program(self.root.clone().compile())
+    }
+
+    /// Compiles several trees into one program, which gives their values in
+    /// one evaluation, in the order of `exprs`.
+    ///
+    /// A subexpression that occurs in more than one tree is evaluated once.
+    /// The trees are compiled as they are, as by [`compile`](Self::compile).
+    ///
+    /// # Example
+    /// ```rust
+    /// use formulac::{Builder, Expr};
+    /// use num_complex::Complex;
+    ///
+    /// let f = Builder::<Complex<f64>, 1>::new("exp(z) * z", ["z"]).parse().unwrap().simplify();
+    /// let df = f.differentiate(0).unwrap().simplify();
+    /// let ddf = df.differentiate(0).unwrap().simplify();
+    ///
+    /// // exp(z) is evaluated once for all three.
+    /// let all = Expr::compile_all([&f, &df, &ddf]);
+    /// let z = Complex::new(0.5, 0.0);
+    /// let [v, dv, ddv] = all.eval(&[z]);
+    /// assert_eq!(v, f.compile().eval(&[z]));
+    /// assert_eq!(dv, df.compile().eval(&[z]));
+    /// assert_eq!(ddv, ddf.compile().eval(&[z]));
+    /// ```
+    pub fn compile_all<const M: usize>(exprs: [&Self; M]) -> CompiledFormulas<T, N, M> {
+        let roots = exprs.iter().map(|expr| expr.root.clone()).collect();
+        CompiledFormulas::from_program(AstNode::compile_all(roots))
     }
 
     /// Differentiates the tree with respect to the argument at `index`.

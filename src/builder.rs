@@ -473,6 +473,50 @@ impl<T: ComplexNum, const N: usize> Builder<T, N>
         Ok((CompiledFormula::from_program(program), CompiledFormula::from_program(derive_program)))
     }
 
+    /// Compiles the expression and its derivative into one program, which gives
+    /// both values in one evaluation: `[f, df]`.
+    ///
+    /// The values are the same as those of the two formulas returned by
+    /// [`compile_with_derivative`](Self::compile_with_derivative). A subexpression
+    /// that occurs in both, such as `exp(z)` in `exp(z) - z` and its derivative
+    /// `exp(z) - 1`, is evaluated once, and so are `sin(u)` in one and `cos(u)`
+    /// in the other (together with [`ComplexNum::sin_cos`]). This suits Newton's
+    /// method, which needs both values at every step.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`compile_with_derivative`](Self::compile_with_derivative).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use formulac::Builder;
+    /// use num_complex::Complex;
+    ///
+    /// let newton = Builder::<Complex<f64>, 1>::new("sin(z) - z / 2", ["z"])
+    ///     .compile_with_derivative_fused("z")
+    ///     .unwrap();
+    /// let mut scratch = newton.new_scratch();
+    ///
+    /// let mut z = Complex::new(2.0, 0.5);
+    /// for _ in 0..20 {
+    ///     let [f, df] = newton.eval_with_scratch(&[z], &mut scratch);
+    ///     z = z - f / df;
+    /// }
+    /// assert!((z.sin() - z / 2.0).norm() < 1e-12);
+    /// ```
+    pub fn compile_with_derivative_fused(&self, variable: impl AsRef<str>)
+    -> Result<CompiledFormulas<T, N, 2>, ParseError>
+    {
+        let variable = variable.as_ref();
+        let idx = self.get_argument_index(variable)
+            .ok_or_else(|| ParseError::UnknownArgument { name: variable.to_string() })?;
+
+        let astnode = self.build_astnode()?;
+        let derivative = astnode.clone().differentiate(idx)?.simplify();
+        Ok(CompiledFormulas::from_program(AstNode::compile_all(vec![astnode, derivative])))
+    }
+
     /// Compiles the original expression together with all partial derivatives.
     ///
     /// The returned tuple contains:
@@ -769,6 +813,54 @@ impl<T: ComplexNum, const N: usize> CompiledFormula<T, N> {
     pub fn eval_with_scratch(&self, args: &[T; N], scratch: &mut Scratch<T>) -> T {
         scratch.run(&self.program, args);
         scratch.stack.pop().unwrap_or_else(|| unreachable!("empty stack at end"))
+    }
+}
+
+/// `M` formulas of the same `N` arguments compiled into one program, which
+/// gives their `M` values in one evaluation.
+///
+/// A subexpression that occurs in more than one of the formulas is evaluated
+/// once. Create one with [`Builder::compile_with_derivative_fused`] or
+/// [`Expr::compile_all`]. It is evaluated like a [`CompiledFormula`], and can be
+/// shared between threads in the same way.
+#[derive(Debug, Clone)]
+pub struct CompiledFormulas<T: ComplexNum, const N: usize, const M: usize> {
+    program: Arc<Program<T>>,
+}
+
+impl<T: ComplexNum, const N: usize, const M: usize> CompiledFormulas<T, N, M> {
+    /// `program` must leave `M` values on the stack.
+    pub(crate) fn from_program(program: Program<T>) -> Self {
+        Self {
+            program: Arc::new(program),
+        }
+    }
+
+    /// Creates a [`Scratch`] sized for these formulas, so that the first call to
+    /// [`eval_with_scratch`](Self::eval_with_scratch) does not allocate.
+    /// Create one per thread.
+    pub fn new_scratch(&self) -> Scratch<T> {
+        Scratch::for_program(&self.program)
+    }
+
+    /// Evaluates the formulas for the given arguments, and returns their values
+    /// in order.
+    ///
+    /// A working stack is allocated on every call; see
+    /// [`CompiledFormula::eval`] for the error semantics and panics.
+    pub fn eval(&self, args: &[T; N]) -> [T; M] {
+        self.eval_with_scratch(args, &mut Scratch::for_program(&self.program))
+    }
+
+    /// Evaluates the formulas, reusing `scratch` as the working stack; see
+    /// [`CompiledFormula::eval_with_scratch`].
+    pub fn eval_with_scratch(&self, args: &[T; N], scratch: &mut Scratch<T>) -> [T; M] {
+        scratch.run(&self.program, args);
+        let mut results: [Option<T>; M] = std::array::from_fn(|_| None);
+        for result in results.iter_mut().rev() {
+            *result = scratch.stack.pop();
+        }
+        results.map(|result| result.unwrap_or_else(|| unreachable!("too few results")))
     }
 }
 
@@ -1168,6 +1260,66 @@ mod compile_test {
                 assert!((a - b).norm() <= tolerance, "{formula} at {p:?}: {a} != {b}");
             }
         }
+    }
+
+    #[test]
+    fn fused_derivative_matches_separate_formulas() {
+        let g = UserFn::new("g", |[z]: [Complex<f64>; 1]| z * z.exp())
+            .with_derivative([UserFn::new("dg", |[z]: [Complex<f64>; 1]| (z + 1.0) * z.exp())])
+            .unwrap();
+        let mut scratch = Scratch::new();
+        for formula in ["z^3 - 1", "z^5 - 3*z + 1", "sin(z) - z", "exp(z) - z", "g(z) - 1", "a*z + w", "abs(w) * z"] {
+            let builder = Builder::<Complex<f64>, 2>::new(formula, ["z", "w"])
+                .with_constants([("a", c(2.0, -1.0))])
+                .with_user_functions([g.clone()]);
+            let (f, df) = builder.compile_with_derivative("z").unwrap();
+            let fused = builder.compile_with_derivative_fused("z").unwrap();
+            for args in [[c(0.7, 0.4), c(-1.0, 2.0)], [c(-2.0, 0.0), c(0.5, 0.5)]] {
+                let expected = [f.eval(&args), df.eval(&args)];
+                assert_eq!(fused.eval(&args), expected, "{formula}");
+                // The scratch is shared with other formulas and reused.
+                assert_eq!(f.eval_with_scratch(&args, &mut scratch), expected[0], "{formula}");
+                assert_eq!(fused.eval_with_scratch(&args, &mut scratch), expected, "{formula}");
+            }
+        }
+    }
+
+    #[test]
+    fn fused_derivative_shares_work_and_scratch_size() {
+        // sin(z) in f and cos(z) in f' are computed together.
+        let fused = Builder::<Complex<f64>, 1>::new("sin(z) - z", ["z"]).compile_with_derivative_fused("z").unwrap();
+        let code = fused.program.code();
+        assert_eq!(code.iter().filter(|i| matches!(i, Instruction::SinCos { .. })).count(), 1);
+        assert!(!code.iter().any(|i| matches!(i, Instruction::Function(_))));
+
+        let mut scratch = fused.new_scratch();
+        let (stack, slots) = (scratch.stack.capacity(), scratch.slots.capacity());
+        fused.eval_with_scratch(&[c(0.5, 0.25)], &mut scratch);
+        assert_eq!((scratch.stack.capacity(), scratch.slots.capacity()), (stack, slots));
+    }
+
+    #[test]
+    fn fused_derivative_errors() {
+        let builder = Builder::<Complex<f64>, 1>::new("abs(z)", ["z"]);
+        assert!(matches!(builder.compile_with_derivative_fused("w"), Err(ParseError::UnknownArgument { .. })));
+        for formula in ["abs(z)", "z +", "conj(z) * z"] {
+            let builder = Builder::<Complex<f64>, 1>::new(formula, ["z"]);
+            let separate = builder.compile_with_derivative("z").map(|_| ()).unwrap_err();
+            assert_eq!(builder.compile_with_derivative_fused("z").map(|_| ()).unwrap_err(), separate, "{formula}");
+        }
+    }
+
+    #[test]
+    fn compile_all_of_no_trees_gives_no_values() {
+        let none = Expr::<Complex<f64>, 1>::compile_all([]);
+        assert_eq!(none.eval(&[c(1.0, 0.0)]), []);
+        let z = Builder::<Complex<f64>, 1>::new("z", ["z"]).parse().unwrap();
+        assert_eq!(Expr::compile_all([&z, &z]).eval(&[c(1.0, 2.0)]), [c(1.0, 2.0), c(1.0, 2.0)]);
+    }
+
+    #[test]
+    fn compiled_formulas_are_thread_safe() {
+        assert_send_sync::<CompiledFormulas<Complex<f64>, 1, 2>>();
     }
 
     #[test]

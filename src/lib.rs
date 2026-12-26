@@ -83,6 +83,7 @@ mod token;
 pub use builder::{
     Builder,
     CompiledFormula,
+    CompiledFormulas,
     Scratch,
 };
 pub use expr::{

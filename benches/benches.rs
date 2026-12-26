@@ -497,6 +497,22 @@ fn bench_eval_newton_step(c: &mut Criterion) {
         }));
     }
     g.finish();
+
+    // The same step with f and f' in one program (`compile_with_derivative_fused`).
+    let mut g = c.benchmark_group("eval_s/newton_step_fused");
+    for (name, formula) in NEWTON_CASES {
+        let fused = Builder::<Complex<f64>, 1>::new(formula, ["z"])
+            .with_user_functions([newton_user_function()])
+            .compile_with_derivative_fused("z")
+            .unwrap();
+        let mut scratch = fused.new_scratch();
+        g.bench_function(*name, |b| b.iter(|| {
+            let z = black_box(z0);
+            let [fz, dfz] = fused.eval_with_scratch(&[z], &mut scratch);
+            z - ComplexNum::div(fz, dfz)
+        }));
+    }
+    g.finish();
 }
 
 /// (name, formula, the formula written in Rust)
